@@ -74,7 +74,7 @@ def _run_git(repo_dir: Path, *args: str) -> str | None:
     try:
         result = subprocess.run(
             ["git", *args], capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-            timeout=3, cwd=str(repo_dir), check=False,
+            timeout=120, cwd=str(repo_dir), check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -231,11 +231,16 @@ def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> Ver
                 status_command.append("-uno")
             dirty_result = subprocess.run(
                 status_command, capture_output=True, stdin=subprocess.DEVNULL, text=True,
-                encoding="utf-8", errors="replace", timeout=3, cwd=str(repo_dir), check=False,
+                encoding="utf-8", errors="replace",
+                # Converge's release assertion and the serving-generation gate read this under
+                # load: a short timeout killed real statuses, and unknown is never evidence of a
+                # clean build (fail dirty).
+                timeout=120,
+                cwd=str(repo_dir), check=False,
             )
-            return dirty_result.returncode == 0 and bool((dirty_result.stdout or "").strip())
+            return dirty_result.returncode != 0 or bool((dirty_result.stdout or "").strip())
         except (OSError, subprocess.SubprocessError):
-            return False
+            return True  # Unknown is never evidence of a completed clean build.
 
     # Run independent git probes concurrently: status (~0.3s) and merged-tag walk (~0.8s) overlap,
     # and one log call supplies commit + short commit + commit timestamp instead of three spawns.

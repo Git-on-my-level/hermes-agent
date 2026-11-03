@@ -25,11 +25,21 @@ def _is_codex_token_expired(agent: Any, api_error: Exception) -> bool:
 def _is_xai_bad_credentials_403(provider: str, status_code: Any, api_error: Any) -> bool:
     """xAI answers an expired/invalid OAuth access token with HTTP 403 ``unauthenticated:bad-credentials``
     instead of 401, so the 401-only refresh never fired and a long-lived worker kept its dead bearer
-    (#82052). Scoped to xai-oauth: every other 403 stays a non-retryable authorization failure."""
-    if provider != "xai-oauth" or status_code != 403:
+    (#82052). Scoped to xai-oauth: every other 403 stays a non-retryable authorization failure.
+
+    A status-less SSE stream error can carry the same stale-token marker with no status attribute
+    at all — those qualify when the marker matches (``[WKE=unauthenticated:...]``); a non-403 status
+    never does, so the regular 401 branch keeps owning it."""
+    if provider != "xai-oauth":
         return False
     text = str(api_error).lower()
-    return "bad-credentials" in text or "oauth2 access token could not be validated" in text
+    if status_code != 403 and "error code: 403" not in text:
+        if status_code is not None:
+            return False
+    return any(
+        marker in text
+        for marker in ("unauthenticated:bad-credentials", "oauth2 access token could not be validated", "[wke=unauthenticated:")
+    )
 
 
 def reset_codex_reasoning_replay(agent: Any) -> None:

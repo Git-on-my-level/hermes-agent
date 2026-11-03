@@ -32,7 +32,7 @@ def test_a_copy_paused_by_a_transfer_resumes_at_its_next_future_run(hermes_home,
     assert datetime.fromisoformat(resumed["next_run_at"]) > now
     assert job["id"] not in {j["id"] for j in get_due_jobs()}
     assert not get_job(job["id"]).get("skip_missed_on_resume")
-    pause_job(job["id"])
+    pause_job(job["id"], reason="transfer test")
     stored = load_jobs()
     next(r for r in stored if r["id"] == job["id"])["next_run_at"] = slot
     save_jobs(stored)
@@ -47,7 +47,7 @@ def test_a_one_shot_paused_by_a_transfer_stays_paused_once_its_time_passed(herme
     copy = create_job(prompt="once", schedule=run_at, deliver="local", name="copy")
     own = create_job(prompt="once", schedule=run_at, deliver="local", name="own")
     pause_job(copy["id"], reason="transfer", skip_missed=True)
-    pause_job(own["id"])
+    pause_job(own["id"], reason="transfer test")
     fake_clock.freeze(now + timedelta(hours=1, seconds=30))
 
     with pytest.raises(ValueError, match="in the past"):
@@ -145,7 +145,7 @@ def test_running_a_transfer_paused_copy_makes_its_later_resume_ordinary(hermes_h
     job = create_job(prompt="daily pipeline", schedule="30 1 * * *", deliver="local")
     pause_job(job["id"], reason="transfer", skip_missed=True)
     assert run_now(job["id"])
-    pause_job(job["id"])
+    pause_job(job["id"], reason="transfer test")
     slot = datetime(2026, 9, 16, 1, 30, 0, tzinfo=UTC).isoformat()
     stored = load_jobs()
     next(r for r in stored if r["id"] == job["id"])["next_run_at"] = slot

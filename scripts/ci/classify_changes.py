@@ -558,6 +558,11 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "hermes_cli/web_server_session_relay.py",
         # The drain report (hermes_cli/update_cmd_drain_report.py) asks whose service home it names.
         "hermes_cli/gateway_service_owner.py",
+        # Imported by the update entry points; the lane owns them directly.
+        "hermes_cli/serving_generation.py",
+        "hermes_cli/serving_recovery.py",
+        "hermes_cli/config_effective.py",
+        "gateway/drain_control.py",
         *_UPDATE_PIPELINE,
         *_UPDATE_ENTRY_POINTS,
         *_UPDATE_DEPENDENCIES,

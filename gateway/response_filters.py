@@ -279,7 +279,9 @@ def is_autonomous_silence_response(response: Any) -> bool:
     )
 
 
-def is_intentional_silence_agent_result(agent_result: dict | None, response: Any) -> bool:
+def is_intentional_silence_agent_result(
+    agent_result: dict | None, response: Any, *, internal: bool = False,
+) -> bool:
     """Silence markers suppress delivery only for successful agent turns.
 
     The loop's quiet exit on a runtime-notification turn (``notification_no_reply``:
@@ -287,10 +289,15 @@ def is_intentional_silence_agent_result(agent_result: dict | None, response: Any
     intentional silence too, and only ever with no text to deliver;
     ``silence_allowed`` still gates it by turn kind at the delivery seam, so a human
     turn that somehow carried the reason gets a visible fallback instead of a drop.
+
+    ``internal`` is the event flag, never inferred from the text. Internal turns use the autonomous rule
+    (a marker on its own first or last line, or a bracketed marker that opens the response).
+    User turns still require an exact marker.
     """
     if not (isinstance(agent_result, dict) and not agent_result.get("failed")):
         return False
-    if is_intentional_silence_response(response):
+    matcher = is_autonomous_silence_response if internal else is_intentional_silence_response
+    if matcher(response):
         return True
     return agent_result.get("turn_exit_reason") == NOTIFICATION_NO_REPLY_EXIT and not (
         isinstance(response, str) and response.strip()

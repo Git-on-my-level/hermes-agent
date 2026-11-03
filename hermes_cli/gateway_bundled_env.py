@@ -40,11 +40,15 @@ def bundled_resource_env_pairs(prior: dict[str, str] | None = None) -> list[tupl
     return pairs
 
 
+def systemd_env_value(value: str) -> str:
+    """``\\\\`` and ``"`` escaped for systemd's Environment= quoting, ``%`` doubled so specifier
+    expansion leaves the value alone."""
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+
+
 def systemd_env_line(name: str, value: str) -> str:
-    """One ``Environment="NAME=value"`` line: ``\\`` and ``"`` escaped for systemd's quoting, ``%``
-    doubled so specifier expansion leaves the value alone."""
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
-    return f'Environment="{name}={escaped}"\n'
+    """One ``Environment="NAME=value"`` line with the value escaped for systemd's quoting."""
+    return f'Environment="{name}={systemd_env_value(value)}"\n'
 
 
 def systemd_bundled_env_block(unit_path: Path) -> str:

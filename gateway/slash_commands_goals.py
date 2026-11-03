@@ -113,6 +113,7 @@ class GatewayGoalCommandsMixin:
                     media_text_inlined=list(event.media_text_inlined) if media else [],
                     media_filenames=list(event.media_filenames) if media else [],
                 )
+                turn._goal_kickoff = kickoff
                 self._enqueue_fifo(quick_key, turn, adapter)
         except Exception as exc:
             logger.debug("goal %s failed: %s", label, exc)

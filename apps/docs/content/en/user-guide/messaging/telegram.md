@@ -103,36 +103,17 @@ Notes:
   description while the gateway is down and the new text is what Hermes saves.
   If Hermes cannot read and save your text at connect, it writes no status that run.
 
-### Cold-boot pending queue (Optional)
+### Offline update recovery
 
-Messages sent while the gateway is off (a desktop shut down overnight, a
-restart, an update) wait in Telegram's Bot API queue for up to 24 hours. By
-default the adapter keeps that queue on a cold boot and answers the backlog
-in order once it starts; updates Hermes already handled before the restart
-are skipped by its persisted update receipts, so they are not answered twice.
+Cold boots, watcher reconnects, webhook startup, and polling conflict retries
+preserve pending Telegram updates. Messages sent during downtime are processed
+in order. Completed update IDs are persisted per bot and filtered on redelivery;
+updates interrupted before completion remain eligible for recovery.
 
-Set `drop_pending_on_cold_boot: true` to discard that backlog on startup
-instead (an always-on server where a restart means "start clean"):
-
-```yaml
-platforms:
-  telegram:
-    extra:
-      drop_pending_on_cold_boot: true
-```
-
-Notes:
-
-- Default is `false`: the backlog is answered. An explicit value in your
-  config is respected either way.
-- Watcher reconnects (brief network outages with the process still alive)
-  always preserve the queue regardless of this setting.
-- Conflict recovery (another poller holding the bot's `getUpdates` session)
-  also preserves the queue: messages sent during a 409 conflict are delivered
-  once polling resumes.
-- After a crash, a preserved queue can redeliver an update the crashed
-  instance partially processed. Telegram's offset usually prevents this,
-  but time-sensitive commands sent during a long outage will run on boot.
+`extra.drop_pending_on_cold_boot` is deprecated. Its default is `false`; an
+existing `true` value logs a warning and also preserves input. Hermes applies no
+additional age cutoff: Telegram's own queue retention still limits what it can
+recover after a long outage. Avoid deleting admission receipts during upgrades.
 
 ### Concurrent update handling
 

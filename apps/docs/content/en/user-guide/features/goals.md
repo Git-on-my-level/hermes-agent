@@ -208,12 +208,13 @@ After every turn, Hermes calls an auxiliary model with:
 
 - The standing goal text
 - The agent's most recent final response (last ~4 KB of text)
-- A system prompt telling the judge to reply with strict one-line JSON: `{"verdict": "done" | "blocked" | "needs_user" | "continue" | "wait", "reason": "<one-sentence rationale>"}` (wait verdicts add `wait_on_session` / `wait_on_pid` / `wait_for_seconds`; the legacy `{"done": <bool>, "reason": "..."}` shape is still accepted)
+- A system prompt telling the judge to reply with strict one-line JSON: `{"verdict": "done" | "gap" | "blocked" | "needs_user" | "continue" | "wait", "reason": "<one-sentence rationale>"}` (wait verdicts add `wait_on_session` / `wait_on_pid` / `wait_for_seconds`; the legacy `{"done": <bool>, "reason": "..."}` shape is still accepted)
 
-The judge is deliberately conservative: it marks a goal `done` only when the response **explicitly** confirms the goal is complete, when the final deliverable is clearly produced. When the agent can't go on, the judge says why, and the goal **pauses** instead of burning budget or being waved through as complete:
+The judge is deliberately conservative: it marks a goal `done` only when the response **explicitly** confirms the goal is complete, when the final deliverable is clearly produced. The judge also sees **host-observed tool activity** from the turn — tool names, one key argument per call, and exit codes, extracted from the session store — as evidence alongside the response text; when no tool calls are extractable the judge prompt is unchanged. When the agent can't go on, the judge says why, and the goal **pauses** instead of burning budget or being waved through as complete:
 
+- **`gap`** — the response claims or implies completion, but one or more goal or contract items are unmet or lack concrete verification. The agent gets one repair turn with the missing items named in the continuation prompt; a second consecutive gap pauses the goal (`⏸ Goal paused — needs your input: <reason>`).
 - **`needs_user`** — the agent is waiting on something only you can do or answer (sign in over VNC, paste a key, pick an option). The goal pauses with `⏸ Goal waiting on you`, and the status line reads `⏸ Goal (waiting on you — resumes when you reply that it is done, or /goal resume, N/M turns — <blocker>)`. Each reply you send afterwards gets one judge call asking whether the blocker is cleared. In the classic CLI the goal also checks on its own about 2, 5 and 10 minutes later: each check is one short goal turn (`⟳ Checking whether the blocker is cleared (1/3)…`) in which the agent tests the blocker with its tools (say, tries the sign-in) and takes no other action, and the judge reads its report. Those turns count against the goal's turn budget, and one that fails or is interrupted counts as a check that didn't find the blocker cleared. When a check finds the blocker cleared you see `▶ Blocker cleared, resuming the goal.` and the goal carries on with its turn budget where it left off. After three automatic checks that don't find it cleared, it stops checking and holds until `/goal resume` (the status line switches to `/goal resume to continue`). In the classic CLI only those timed check turns count toward the three; in the TUI, Desktop and messaging platforms, which have no timed checks, each reply's check counts instead.
-- **`blocked`** — the goal is **unachievable** as stated (impossible, out of scope). It pauses with `🚫 Goal judged unachievable — paused` and stays paused until you `/goal resume` or replace it with `/goal <text>`: replying never restarts it.
+- **`blocked`** — the goal cannot proceed as stated: either it is genuinely unachievable (impossible, out of scope), or the next step needs input only you can provide. It pauses with the judge's reason (`⏸ Goal paused — needs your input: <reason>`), so you can re-scope it with `/goal <text>` or override with `/goal resume` rather than burning budget or having an impossible task waved through as complete.
 
 Pausing with `/goal pause` (or Ctrl+C) also holds until `/goal resume`.
 
@@ -257,11 +258,51 @@ Add to `~/.hermes/config.yaml`:
 
 ```yaml
 goals:
+  # Gateway only: start or correct an automatic goal with each ordinary
+  # external user message. Slash commands and continuation turns are excluded.
+  # Default: false. This runs the judge even for short questions.
+  auto_start: false
   # Max continuation turns before Hermes auto-pauses and asks you to
   # /goal resume. Default 250. Lower this if you want tighter loops;
   # raise it for long-running refactors.
   max_turns: 250
+  # Set goals automatically from the agent's own commitments (off by default).
+  # See "Inferred goals" below.
+  auto_infer: false
 ```
+
+When `auto_start` is enabled, an ordinary gateway message starts or corrects an automatic goal before the agent starts, including a correction sent while the agent is running. These goals are stored as `source: auto_start`; inferred goals use `source: auto`. Explicit `/goal` objectives and all paused goals are preserved. Use `/goal resume` to restart a paused goal after supplying missing input. Replacing an automatic goal removes its old queued continuations while keeping queued user messages. Slash commands, goal kickoffs and synthetic continuation messages never become new goals. Keep `max_turns` bounded: the judge runs after every response, including a one-turn answer.
+
+When both options are enabled, `auto_start` sets the goal before the turn, so post-turn inference skips it. Explicit and paused goals also prevent inference.
+
+### Inferred goals (`goals.auto_infer`)
+
+Most sessions never type `/goal`. The agent says "I'll cut the release once CI is green" and the
+session goes quiet — nothing drives it to the finish line. With `auto_infer: true`, after every
+real user turn in a session that has **no goal**, a small side judge (the `goal_judge` auxiliary
+model) reads the user message and the agent's reply and answers one question: *did the agent commit
+to multi-step work with a checkable end state?* If yes, Hermes sets that end state as the session's
+goal, drafts a completion contract for it, and prints:
+
+```
+⊙ Goal inferred from my reply: Cut release v1.2.13 once CI is green
+(/goal clear to drop it, /goal status to inspect)
+```
+
+From then on the normal goal loop applies: the judge checks each turn, continuation prompts fire
+when the agent stops early, `/goal pause|resume|clear` work as usual. The inferred goal shows as
+`inferred` in `/goal status` and is stored as `source: auto`.
+
+Rules the judge follows (and the tests enforce):
+
+- A user-typed goal always wins: inference never runs while any goal is active or paused.
+- Only real user turns can seed a goal. Heartbeat ticks, goal continuations, and internal
+  synthetic prompts are skipped so the loop can never feed itself.
+- Greetings, one-shot answers, explanations, and questions back to the user are not goals.
+- Any judge or API error fails open: no goal, no retry, nothing blocks the reply.
+
+Cost: one extra small aux call (~300 output tokens) per user turn in goal-less sessions. Route
+`goal_judge` to a cheap model (next section) if you enable this profile-wide.
 
 ### Choosing the judge model
 

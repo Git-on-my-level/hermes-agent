@@ -23,6 +23,7 @@ from contextlib import suppress
 import pytest
 
 import gateway.run as gw_mod
+from gateway.turn_executor import _UnboundedThreadExecutor
 
 class _FakeStore:
     """Records when the gateway closed it, on a shared event log."""
@@ -207,6 +208,7 @@ async def test_stuck_worker_skips_the_session_db_close():
     release.set()
     future.result(timeout=5)
     assert "worker_write" in events, "worker never finished"
+
 
 def _arm_cron(gw):
     gw._active_cron_job_count = lambda: 1
