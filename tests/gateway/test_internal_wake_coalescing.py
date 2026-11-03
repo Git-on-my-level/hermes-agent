@@ -73,6 +73,7 @@ def _runner(queue: _Queue, head=None):
     )
     runner._run_agent_drain_pending = GatewayTurnMixin._run_agent_drain_pending.__get__(runner)
     runner._merge_leftover_steer = GatewayRunner._merge_leftover_steer.__get__(runner)
+    runner._take_wake_admitted_before_drain = GatewayRunner._take_wake_admitted_before_drain.__get__(runner)
     runner._coalesce_internal_followups = (
         GatewayTurnMixin._coalesce_internal_followups.__get__(runner)
     )
