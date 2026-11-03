@@ -478,12 +478,20 @@ def bridge_core_env_settings(yaml_cfg: dict, platforms_data: dict) -> None:
 
 
 def seed_core_bridge_extra(yaml_cfg: dict, platforms_data: dict, set_env: Callable[[str, str], Any]) -> None:
-    """``bridge_core_env_settings``' platform part: seed the top-level / Signal ``require_mention`` into
-    the platform's ``extra`` in *platforms_data* and hand each env value to *set_env*. Raises where that
-    bridge does (a non-mapping ``telegram:`` section, a legacy platform slot or ``extra`` that is not a
-    mapping), which falls the gateway loader back to gateway.json; ``read_systemd_watchdog_setting`` runs
-    it with ``check_bridged_env`` (the setter's own checks, exporting nothing) so its unit agrees with
-    that fallback."""
+    """``bridge_core_env_settings``' platform part: seed the top-level / Signal ``require_mention`` and
+    the Telegram notification presentation config into the platform's ``extra`` in *platforms_data* and
+    hand each env value to *set_env*. Raises where that bridge does (a non-mapping ``telegram:``
+    section, a legacy platform slot or ``extra`` that is not a mapping), which falls the gateway
+    loader back to gateway.json; ``read_systemd_watchdog_setting`` runs it with ``check_bridged_env``
+    (the setter's own checks, exporting nothing) so its unit agrees with that fallback."""
+    # Carry presentation config through the startup/reload snapshot, including env-only bots
+    # with no telegram: YAML block. Adapter rebuild must never reload config from its factory.
+    from hermes_cli.config import cfg_get
+
+    notifications = cfg_get(yaml_cfg, "display", "platforms", "telegram", "notifications")
+    if notifications is not None:
+        _dict_slot(_dict_slot(platforms_data, "telegram"), "extra")["notifications"] = notifications
+
     tl_require_mention = yaml_cfg.get("require_mention")
     if tl_require_mention is not None and "require_mention" not in (yaml_cfg.get("telegram") or {}):
         tg_plat = platforms_data.setdefault(Platform.TELEGRAM.value, {})
