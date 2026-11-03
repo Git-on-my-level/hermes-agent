@@ -77,6 +77,11 @@ class GatewayHomeShutdownNoticeMixin:
             from gateway.drain_control import drain_notification_suppressed
             if drain_notification_suppressed():
                 return "drain marker (suppress_notification=true)"
+        # A launchd recycle (external supervisor) is a planned replacement, not an outage: the
+        # home-channel shutdown broadcast stays quiet while per-session pings above still fire.
+        from gateway.drain_control import external_supervisor_shutdown_is_quiet
+        if external_supervisor_shutdown_is_quiet() and not self._restart_requested:
+            return "external supervisor recycle"
         with _log_suppressed(logging.DEBUG, "Lifecycle notice loop check failed: %s"):
             if self._home_shutdown_notice_muted_by_loop():
                 self._home_shutdown_notice = HOME_NOTICE_MUTED

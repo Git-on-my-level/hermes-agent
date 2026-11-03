@@ -595,10 +595,11 @@ class GatewayPlatformReconcileMixin:
             self._wire_adapter_handlers(adapter)
             return adapter
         if platform.value in {m.value for m in Platform.__members__.values()}:
-            logger.warning("No adapter available for %s", platform.value)
+            logger.error("Configured messaging platform %s is NOT running: no adapter available", platform.value)
         else:
-            logger.warning("No adapter for '%s' -- is the plugin installed? (platform is enabled in "
-                           "config.yaml but no plugin registered it)", platform.value)
+            logger.error(
+                "Configured messaging platform '%s' is NOT running -- is the plugin installed? "
+                "(platform is enabled in config.yaml but no plugin registered it)", platform.value)
         # Only a platform that can heal on its own is queued for the reconnect watcher; either way flag
         # it so the unserved enabled platform is visible.
         heals = self._adapter_may_heal(platform, platform_config)

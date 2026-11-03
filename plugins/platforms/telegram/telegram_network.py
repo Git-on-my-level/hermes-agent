@@ -11,6 +11,7 @@ import os
 import socket
 import ssl
 import sys
+import threading
 import time
 from typing import Iterable, Optional
 
@@ -76,6 +77,39 @@ _DOH_PROVIDERS: list[dict] = [
 # first-try connect targets so a blackholed IPv6 AAAA for the hostname can't pin initialize().
 SEED_FALLBACK_IPS: list[str] = ["149.154.166.110", "149.154.167.220"]
 _UNSET = object()
+
+
+_ssl_context_lock = threading.Lock()
+_ssl_context: ssl.SSLContext | None = None
+
+
+def _telegram_ssl_context() -> ssl.SSLContext:
+    """One hostname-verifying context for every Telegram pool.
+
+    ``AsyncHTTPTransport()`` builds a default context in its constructor. On this
+    process that is ``truststore``'s Security.framework path, and fallback/reset
+    was doing it on the event loop. Reusing one context keeps verification,
+    SNI, and the CA store, and moves the slow build off the loop (the caller
+    constructs transports via ``asyncio.to_thread``).
+    """
+    global _ssl_context
+    with _ssl_context_lock:
+        if _ssl_context is None:
+            from httpx._config import create_ssl_context
+
+            ctx = create_ssl_context(verify=True, trust_env=True)
+            if not ctx.check_hostname or ctx.verify_mode != ssl.CERT_REQUIRED:
+                raise RuntimeError("Telegram TLS context lost hostname verification")
+            _ssl_context = ctx
+        return _ssl_context
+
+
+def _build_generation(transport_kwargs: dict) -> PoolGeneration:
+    """One pool generation, built on a worker thread: the shared ssl context build (truststore)
+    and the httpx transport constructor both stalled the loop when they ran inline."""
+    built = dict(transport_kwargs)
+    built.setdefault("verify", _telegram_ssl_context())
+    return PoolGeneration(**built)
 # One request's whole fallback walk shares this CONNECT budget: half the adapter's 30s telegram-send
 # deadline, so the walk ends with its own (safely retryable) ConnectTimeout before that deadline fires
 # and masks it as an ambiguous, non-retryable TimeoutError (#136412).
@@ -261,8 +295,9 @@ class TelegramFallbackTransport(httpx.AsyncBaseTransport):
         transport_kwargs.setdefault("limits", self._POOL_LIMITS)
         transport_kwargs.setdefault("socket_options", tcp_keepalive_socket_options())
         self._transport_kwargs = transport_kwargs
-        # ``aclose()`` empties it; the next request then starts a fresh generation.
-        self._primary: Optional[PoolGeneration] = PoolGeneration(**transport_kwargs)
+        # Built lazily off the event loop by ``_get_primary``: constructing here stalled the loop
+        # inside truststore while connect/reset ran on it.
+        self._primary: Optional[PoolGeneration] = None
         self._primary_lock = asyncio.Lock()
         # Built on demand and retired on failure — see _reset_fallback.
         self._fallbacks: dict[str, PoolGeneration] = {}
@@ -272,17 +307,23 @@ class TelegramFallbackTransport(httpx.AsyncBaseTransport):
         self._sticky_lock = asyncio.Lock()
         self._last_failure: tuple[str, str] | None = None
 
-    async def _get_primary(self) -> PoolGeneration:
+    async def _ensure_primary(self) -> PoolGeneration:
+        """The primary generation, built lazily off the event loop (see ``_build_generation``):
+        ``aclose()`` empties the slot and the next request starts a fresh generation."""
         async with self._primary_lock:
             if self._primary is None:
-                self._primary = PoolGeneration(**self._transport_kwargs)
+                self._primary = await asyncio.to_thread(_build_generation, self._transport_kwargs)
             return self._primary
+
+    async def _get_primary(self) -> PoolGeneration:
+        return await self._ensure_primary()
 
     async def _get_fallback(self, ip: str) -> PoolGeneration:
         async with self._fallback_lock:
             transport = self._fallbacks.get(ip)
             if transport is None:
-                transport = PoolGeneration(**self._transport_kwargs)
+                # Built off the event loop: the ssl context build (truststore) stalled the loop here.
+                transport = await asyncio.to_thread(_build_generation, self._transport_kwargs)
                 self._fallbacks[ip] = transport
             return transport
 
@@ -371,7 +412,14 @@ class TelegramFallbackTransport(httpx.AsyncBaseTransport):
                                           "after earlier paths failed", failures)
                     raise
                 path = ip or _TELEGRAM_API_HOST
-                failure = _describe_transport_error(exc)
+                # Close before diagnostics: redaction can wait on a vault lock
+                # held by agent work. Neither that lock nor cancellation during
+                # formatting may hold a failed network pool alive.
+                if ip is None:
+                    await self._reset_primary(transport)
+                else:
+                    await self._reset_fallback(ip, transport)
+                failure = await asyncio.to_thread(_describe_transport_error, exc)
                 self._last_failure = (path, failure)
                 failures.append((path, failure))
                 if self._sticky_ip is not _UNSET and ip == self._sticky_ip:

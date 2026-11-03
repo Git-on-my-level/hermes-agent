@@ -131,11 +131,12 @@ export function updateCronJob(jobId: string, updates: CronJobUpdates, scope?: Cr
   })
 }
 
-export function pauseCronJob(jobId: string, scope?: CronOwnerScope): Promise<CronJob> {
+export function pauseCronJob(jobId: string, reason?: string, scope?: CronOwnerScope): Promise<CronJob> {
   return hermesApi<CronJob>({
     ...cronScoped(scope),
     path: `/api/cron/jobs/${encodeURIComponent(jobId)}/pause${ownerQuery(scope)}`,
-    method: 'POST'
+    method: 'POST',
+    ...(reason ? { body: { reason } } : {})
   })
 }
 

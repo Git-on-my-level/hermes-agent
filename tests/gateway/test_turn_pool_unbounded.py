@@ -49,6 +49,8 @@ def test_a_new_turn_starts_while_many_are_parked():
 
 
 def test_failed_thread_start_leaves_nothing_for_shutdown_to_join(monkeypatch):
+    import asyncio
+
     runner = _runner()
     wedge = threading.Event()
     entered = threading.Event()
@@ -61,15 +63,30 @@ def test_failed_thread_start_leaves_nothing_for_shutdown_to_join(monkeypatch):
     ex.submit(wedged)
     assert entered.wait(5)
 
-    # At the OS thread limit Thread.start raises; that submit must fail without leaving an
-    # unstarted thread behind, or shutdown's join() raises and skips the quiesce decision.
+    # At the OS thread limit Thread.start raises. A loop-side submit stays nonblocking:
+    # the starter thread does the start and the Future carries the failure.
+    # An unstarted thread must not be registered, or shutdown's join() raises and
+    # skips the quiesce decision. (An off-loop submit deliberately surfaces the
+    # same failure to its caller — see _UnboundedThreadExecutor.submit.)
+    ran = []
+
     def refuse(self):
         raise RuntimeError("can't start new thread")
 
-    with monkeypatch.context() as m:
-        m.setattr(threading.Thread, "start", refuse)
-        with pytest.raises(RuntimeError):
-            ex.submit(lambda: None)
+    async def failing_submit_on_loop():
+        import asyncio
+
+        with monkeypatch.context() as m:
+            m.setattr(threading.Thread, "start", refuse)
+            failed = ex.submit(lambda: ran.append("body"))
+            error = failed.exception(timeout=5)  # the starter pays the refusal inside the patch window
+        return failed, error
+
+    _, error = asyncio.run(failing_submit_on_loop())
+    assert isinstance(error, RuntimeError)
+    assert "can't start new thread" in str(error)
+    assert ran == []
+    assert all(thread.ident is not None for thread in ex._threads)
     # Release first and give a real deadline so the drain joins EVERY registered thread,
     # whatever the set's iteration order; a leftover unstarted one then always raises.
     wedge.set()

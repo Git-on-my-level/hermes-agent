@@ -1163,6 +1163,8 @@ compression:
   proactive_prune_tokens: 0                         # Tokens trigger for the no-LLM tool-result prune (0 = off; see below)
   proactive_prune_min_result_chars: 8000            # Prune's summarize pass only touches tool results larger than this (clamped >= 200)
   proactive_prune_min_reclaim_tokens: 4096          # Prune only commits when it reclaims at least this many tokens (0 = commit any)
+  latency_pressure_threshold_seconds: 0             # Opt-in compaction trigger on observed slowness (0 = off; see below)
+  latency_pressure_min_context_tokens: 0            # Real prompt tokens a call must carry for its latency sample to count (0 = no floor)
 
 # The summarization model/provider is configured under auxiliary:
 auxiliary:
@@ -1215,6 +1217,8 @@ In the messaging gateway the compaction does not wait for you to come back: the 
 **When the cache has already expired** (on by default, with no setting of its own): once the session's prompt-cache clock (the same window `/context` shows) says the cached prompt is gone, rewriting old history costs nothing extra. That is true past the end of a proven or declared window (a Claude tier ends at its TTL after the last cache hit; every other model is treated as 30 minutes after its last cache hit, or 24 hours when the request asks for 24-hour retention, as on Meta and Bedrock Mantle; a local or private-network endpoint such as llama.cpp, vLLM or Ollama never expires on the clock), and right after a model or provider switch (`/model`, a fallback), because the new route has never seen this prompt. A window that may still be warm, or one the clock only assumes (such as a session saved before the clock existed), never counts as expired. Hermes then prunes old tool output: at the start of the next turn, after a tool round that outlasted the window, and, for a chat you type into, as soon as the window passes while the chat sits idle (so it is already small when you come back) or when the idle chat is released from memory. It runs without needing `proactive_prune_tokens`, and only when it frees at least 16,000 tokens (or `proactive_prune_min_reclaim_tokens`, if the warm prune is on with a lower value). It never touches the warm prune's regrowth wait, and what it frees counts toward the next warm gate. Turning `compression.enabled` off turns it off too. Each shortened result stays readable: before a result is shortened, its full original is written to `$HERMES_HOME/cache/pruned/<session>_<UTC time>_<tool>_<id>.json` (`.txt` when the output is not JSON), read back and compared byte-for-byte, and the one-line note ends with `— full result: <path>` so the model reads the exact output back with `read_file` (which pages a long one-line archive too) instead of re-running the tool. On the `local` backend the path is the host file. The built-in sandboxed backends see the folder the way they see `cache/spillover`: docker mounts it read-only at `/root/.hermes/cache/pruned`, and modal, ssh, daytona and vercel_sandbox sync it (`/root/.hermes/...` on modal, `~/.hermes/...` on the others), so the note names that path and `read_file` pushes a just-written file before opening it. A persistent docker container created before this folder was mounted is replaced on its next start (its mount list is part of the reuse fingerprint), except an explicitly shared container, which keeps its original mounts until it is recreated; there `read_file` reports the archive as missing. If the file cannot be written, or the backend is one that does not publish the folder (a plugin backend, or a hosted sandbox), the result is left whole. The protected recent tail never starts in the middle of one assistant step's parallel tool results (each older result is still judged on its own size), and the results of the turn in progress are never shortened; if Hermes cannot tell where that turn starts, it skips the prune for that round. The originals also stay in `state.db` (archived, still found by `session_search`).
 
 Archive files follow the spillover rules: a file is kept while any `state.db` row still points at it and is otherwise swept after `sessions.retention_days`. Rows keep pointing at it after a compaction (as inactive rows), so a referenced archive stays on disk until its session is deleted, and `sessions.auto_prune` is off by default: without it, archives are never removed. The prune never runs when `compression.checkpoint_required` is on (also after a live config change) or when the session has no store row to archive the originals into. This runs only under the built-in `compressor` engine; other context engines inherit a no-op.
+
+`latency_pressure_threshold_seconds` (default `0` = off) is a second, independent opt-in trigger for full compaction: **observed slowness**. Some serving setups crawl long before the token `threshold` fires — a huge effective context behind a provider whose advertised context window (and therefore the ratio threshold) is larger than what the endpoint serves comfortably. When set (e.g. `120`), the compressor keeps a rolling ~10-minute window of completed real-usage API calls (latency + real prompt count, minimum 3 samples); if the median sample latency reaches the threshold, the next turn-start preflight compacts even though `threshold` has not fired. Two guards keep this from misfiring: `latency_pressure_min_context_tokens` (default `0` = no floor) restricts samples to calls carrying at least that many real prompt tokens (so small-call latency noise cannot trigger it), and a model/provider switch clears the samples. Use it when a session's provider calls grow steadily slower while `/context` shows the token gauge far below the compaction line.
 
 :::tip Gateway hot-reload of compression and context length
 As of recent releases, editing `model.context_length` or any `compression.*` key in `config.yaml` on a running gateway takes effect on the next message — no gateway restart, no `/reset`, no session rotation required. The cached-agent signature includes these keys, so the gateway transparently rebuilds the agent when it sees a change. API keys and tool/skill config still require the usual reload paths.
@@ -1349,6 +1353,35 @@ re-run `hermes gateway install` so the unit picks up the new budget. Otherwise s
 gateway in the middle of its drain. launchd caps its stop timeout at 60 s, so on macOS the drain
 is limited to what fits inside that.
 :::
+
+## Gateway Service PATH
+
+The launchd plist (macOS) and systemd unit (Linux) are generated with a
+deterministic service `PATH`: `~/.local/bin`, the package-manager dirs that
+exist on the host (`/opt/homebrew/bin`, `/opt/homebrew/sbin`, `/usr/local/bin`,
+`/usr/local/sbin` on macOS), any configured extras, managed Node dirs, and the
+system dirs last. The invoking shell's `PATH` is deliberately ignored, so
+regenerating a service definition from a cron job, SSH shell, or the
+`ai.hermes.converge` updater produces the same `PATH` every time.
+
+On macOS, entries present in the installed plist's `PATH` that still exist on
+disk are carried forward when regenerating, so an update can never shrink the
+service `PATH` (the systemd unit never carried caller `PATH`, so its
+regeneration is already stable without carry-forward).
+
+To add a non-standard directory, set `gateway.service_path_extra` instead of
+hand-editing the plist or unit:
+
+```yaml
+gateway:
+  service_path_extra:
+    - /opt/my-tools/bin
+    - ~/bin
+```
+
+`gateway install --reset-service-path` reinstalls the macOS service with a
+`PATH` derived purely from the current host state, dropping carried-forward
+entries.
 
 ## Session Stall Watchdog
 
@@ -1504,10 +1537,13 @@ When a standing goal is active, Hermes judges whether each assistant response sa
 
 ```yaml
 goals:
+  # Gateway only: ordinary external messages start or correct automatic goals.
+  # Slash commands and synthetic continuation turns are excluded. Default: false.
+  auto_start: false
   max_turns: 20   # Max continuation turns before Hermes auto-pauses the goal (default: 20)
 ```
 
-`max_turns` caps how many continuation turns a goal can drive before Hermes auto-pauses it and asks the user to `/goal resume`. It protects against judge false negatives (goal actually done but judge says continue) and unbounded model spend on fuzzy or unachievable goals. See [Goals](./features/goals.md) for the full feature.
+`auto_start` is an opt-in gateway policy. With it enabled, ordinary external user messages start or correct automatic standing goals, including corrections during a running turn. Explicit `/goal` objectives and paused goals are preserved; slash commands, goal kickoffs and synthetic continuation events are excluded. It is intentionally off by default because even short questions invoke the goal judge after the response. `max_turns` caps how many continuation turns a goal can drive before Hermes auto-pauses it and asks the user to `/goal resume`. It protects against judge false negatives (goal actually done but judge says continue) and unbounded model spend on fuzzy or unachievable goals. See [Goals](./features/goals.md) for the full feature.
 
 ### API Timeouts
 

@@ -544,6 +544,11 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "hermes_cli/profiles_run_elsewhere.py",
         # The same notice reads dashboard.sessions through the session relay's switch.
         "hermes_cli/web_server_session_relay.py",
+        # Imported by the update entry points; the lane owns them directly.
+        "hermes_cli/serving_generation.py",
+        "hermes_cli/serving_recovery.py",
+        "hermes_cli/config_effective.py",
+        "gateway/drain_control.py",
         *_UPDATE_PIPELINE,
         *_UPDATE_ENTRY_POINTS,
         *_UPDATE_DEPENDENCIES,

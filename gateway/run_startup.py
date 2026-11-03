@@ -715,6 +715,7 @@ class GatewayStartupMixin:
         """Disarm lifetime liveness guards before shutdown can load the loop — including the
         heartbeat writer, which would otherwise make a draining gateway look healthy to probes."""
         for attr, method, what in (
+            ("_loop_lag_watchdog", "set", "stop gateway loop lag watchdog"),
             ("_loop_liveness_watchdog", "stop", "stop gateway loop liveness watchdog"),
             ("_loop_floor_timer_handle", "cancel", "cancel gateway loop floor timer"),
             ("_loop_heartbeat_task", "cancel", "cancel gateway loop heartbeat task"),
@@ -1242,6 +1243,16 @@ class GatewayStartupMixin:
         from gateway.run_sessions_only import runner_sessions_only
         if runner_sessions_only(self):  # gateway run --sessions-only: no messaging bot wakes
             return False, enabled_platform_count, _multiplex_skipped_platforms, _pending_connects
+        if await self._abort_startup_if_shutdown_requested():
+            return True, enabled_platform_count, _multiplex_skipped_platforms, _pending_connects
+        # Materialize independent deferred plugins concurrently. Each lookup is
+        # bounded and retains late registration; one slow import must not put
+        # every healthy transport behind its load threshold.
+        from gateway.platform_registry import platform_registry
+        from hermes_cli.plugins_loader import background_platform_loads
+        with background_platform_loads():
+            await asyncio.gather(*(asyncio.to_thread(platform_registry.get, p.value)
+                                   for p, cfg in self.config.platforms.items() if cfg.enabled))
         for platform, platform_config in self.config.platforms.items():
             if await self._abort_startup_if_shutdown_requested():
                 return True, enabled_platform_count, _multiplex_skipped_platforms, _pending_connects
@@ -1649,6 +1660,12 @@ class GatewayStartupMixin:
         self._start_status_report_watcher()
         # Drain-control watcher: reconciles new-turn acceptance with the dashboard's ``.drain_request.json``
         # marker (prior-instantiation markers are ignored via epoch).
+        try:
+            from gateway.drain_control import clear_update_converge_drain
+
+            clear_update_converge_drain()
+        except Exception:
+            logger.debug("update-converge drain marker clear at startup failed", exc_info=True)
         self._spawn_supervised(self._drain_control_watcher, "drain_control_watcher")
 
     def _start_status_report_watcher(self) -> None:

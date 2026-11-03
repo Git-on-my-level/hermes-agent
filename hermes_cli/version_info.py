@@ -72,7 +72,7 @@ def _run_git(repo_dir: Path, *args: str) -> str | None:
     try:
         result = subprocess.run(
             ["git", *args], capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-            timeout=3, cwd=str(repo_dir), check=False,
+            timeout=120, cwd=str(repo_dir), check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -242,13 +242,15 @@ def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> Ver
                 capture_output=True,
                 stdin=subprocess.DEVNULL,
                 text=True, encoding="utf-8", errors="replace",
-                timeout=3,
+                # Converge's release assertion reads this under load: 3 s killed real
+                # statuses, and unknown is never evidence of a clean build (fail dirty).
+                timeout=120,
                 cwd=str(repo_dir),
                 check=False,
             )
-            dirty = dirty_result.returncode == 0 and bool((dirty_result.stdout or "").strip())
+            dirty = dirty_result.returncode != 0 or bool((dirty_result.stdout or "").strip())
     except (OSError, subprocess.SubprocessError):
-        dirty = False
+        dirty = True  # Unknown is never evidence of a completed clean build.
 
     tags = _run_git(repo_dir, "tag", "--merged", "HEAD", "--list", "v[0-9]*")
     releases = [

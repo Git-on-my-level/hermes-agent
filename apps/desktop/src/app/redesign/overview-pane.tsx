@@ -277,7 +277,7 @@ function useRoutineToggle(connectionId: null | string | undefined, profile: null
 
     try {
       await mutateAndRefreshCronJobs(listProfile, () =>
-        paused ? resumeCronJob(job.id, scope) : pauseCronJob(job.id, scope)
+        paused ? resumeCronJob(job.id, scope) : pauseCronJob(job.id, 'Paused from the desktop overview', scope)
       )
     } catch (error) {
       notifyError(error, t.cron.failedUpdate)

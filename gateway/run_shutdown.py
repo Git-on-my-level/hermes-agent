@@ -2032,9 +2032,13 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             # file, and a rename on either side must not strand the other's write.
             from gateway.restart_notice import write_planned_restart_marker
             with _log_suppressed(logging.DEBUG, "Failed to write planned restart notification marker: %s"):
+                from gateway.drain_control import drain_notification_suppressed
                 write_planned_restart_marker(
                     via_service=bool(self._restart_via_service),
                     detached=bool(self._restart_detached),
+                    # A quiet drain stays quiet across the restart: the booting gateway
+                    # skips the "Gateway online" broadcast when this is set.
+                    quiet=drain_notification_suppressed(),
                 )
         settle_home_online_notice_debt(self)
         if self._restart_requested and self._restart_via_service:

@@ -23,7 +23,7 @@ from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.web_server_cron import (
     _create_cron_job_sync, _cron_optional_text, _cron_string_list, _keep_zero_tool_allowlist, _mutate_cron_for_profile, _normalize_dashboard_cron_script, _raise_if_cron_registration_error, _run_cron_dashboard_io, _validate_dashboard_cron_context_from, _validate_dashboard_cron_effective_job, _validate_dashboard_cron_security,
 )
-from hermes_cli.web_models import AutomationBlueprintInstantiate, CronJobCreate, CronJobUpdate
+from hermes_cli.web_models import AutomationBlueprintInstantiate, CronJobCreate, CronJobPause, CronJobUpdate
 from hermes_cli.web_routers._common import log as _log
 from hermes_time import get_timezone as _get_timezone
 from persistence.authority.bindings import legacy_cron_run_job
@@ -718,9 +718,18 @@ def _update_cron_job_sync(job_id: str, body: CronJobUpdate, profile: Optional[st
     return _found(job)
 
 
-def _pause_cron_job_sync(job_id: str, profile: Optional[str] = None):
+def _pause_cron_job_sync(
+    job_id: str, reason: str, profile: Optional[str] = None, review_after: Optional[str] = None,
+):
+    text = reason.strip() if isinstance(reason, str) else ""
+    if not text:
+        raise HTTPException(status_code=400, detail="Pausing a cron job requires a non-empty reason.")
+    kwargs = {"reason": text}
+    if review_after:
+        kwargs["review_after"] = review_after
     try:
-        return _found(_mutate_cron_for_profile(_job_profile(job_id, profile), "pause_job", job_id))
+        return _found(_mutate_cron_for_profile(
+            _job_profile(job_id, profile), "pause_job", job_id, **kwargs))
     except ValueError as exc:
         # A finished job has nothing to pause: the job's state refuses it, not a server fault.
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -837,8 +846,9 @@ async def update_cron_job(job_id: str, body: CronJobUpdate, profile: Optional[st
 
 
 @router.post("/api/cron/jobs/{job_id}/pause")
-async def pause_cron_job(job_id: str, profile: Optional[str] = None):
-    return await _run_cron_dashboard_io(_pause_cron_job_sync, job_id, profile)
+async def pause_cron_job(job_id: str, body: CronJobPause, profile: Optional[str] = None):
+    return await _run_cron_dashboard_io(
+        _pause_cron_job_sync, job_id, body.reason, profile, body.review_after)
 
 
 @router.post("/api/cron/jobs/{job_id}/resume")
