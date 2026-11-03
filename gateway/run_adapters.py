@@ -837,7 +837,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         # None: removed concurrently since the caller's snapshot. Paused needs /platforms resume.
         if info is None or info.get("paused"):
             return
-        self._flag_reconnect_needs_attention(platform, info, now)
+        await asyncio.to_thread(self._flag_reconnect_needs_attention, platform, info, now)
         if now < info["next_retry"]:
             return  # not time yet
         platform_config = info["config"]
@@ -846,7 +846,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         # Empty-token primary configs can never reconnect; drop them so multiplex setups
         # where a secondary profile owns the bot do not spin forever.
         # See #64674.
-        if not _platform_has_bot_credential(platform, platform_config):
+        if not await asyncio.to_thread(_platform_has_bot_credential, platform, platform_config):
             self._drop_from_reconnect_queue(platform, "no bot credential on queued config")
             return
         logger.info("Reconnecting %s (attempt %d)...", platform.value, attempt)
@@ -857,7 +857,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             await self._run_in_executor_with_context(platform_registry.get, platform.value)
             adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
             if not adapter:
-                if not self._adapter_may_heal(platform, platform_config):
+                if not await asyncio.to_thread(self._adapter_may_heal, platform, platform_config):
                     # Became builtin/registered-but-None: a config change is needed, so stop retrying.
                     self._mark_adapter_unavailable(platform.value, platform, retrying=False, needs_attention=True)
                     self._drop_from_reconnect_queue(platform, "adapter creation returned None")
@@ -1154,20 +1154,26 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             recover_left_core_in, profile_home, hydrate_secrets=False)
         if installed:
             self._note_profile_installs(profile_name, installed)
-        with _profile_runtime_scope(profile_home, hydrate_secrets=False):
-            profile_runtime_cfg = _load_gateway_config()
-            from hermes_cli.plugins import discover_plugins, get_plugin_manager
-            discover_plugins()
-            self._subscribe_plugin_rewire(get_plugin_manager(), profile_name, profile_home)
-            # This profile's `hooks:` block: start() registered before any profile scope existed.
-            self._register_config_hooks(
-                "shell-hook/webhook registration failed for profile '%s'", profile_name, level=logging.WARNING,
-            )
-            # A rescan never swaps a served profile's config for the env-only fallback of an unreadable
-            # YAML: it raises, and the profile keeps the last good one (run_platform_reconcile).
-            rescan = profile_name in (getattr(self, "_profile_configs", None) or {})
-            profile_cfg = load_platform_config_strict() if rescan else load_gateway_config()
-            violation = _own_policy_open_startup_violation(profile_cfg)
+        rescan = profile_name in (getattr(self, "_profile_configs", None) or {})
+
+        def load():
+            with _profile_runtime_scope(profile_home, hydrate_secrets=False):
+                profile_runtime_cfg = _load_gateway_config()
+                from hermes_cli.plugins import discover_plugins, get_plugin_manager
+                discover_plugins()
+                # This profile's `hooks:` block: start() registered before any profile scope existed.
+                self._register_config_hooks(
+                    "shell-hook/webhook registration failed for profile '%s'", profile_name, level=logging.WARNING,
+                )
+                manager = get_plugin_manager()
+                # A rescan never swaps a served profile's config for the env-only fallback of an unreadable
+                # YAML: it raises, and the profile keeps the last good one (run_platform_reconcile).
+                profile_cfg = load_platform_config_strict() if rescan else load_gateway_config()
+                violation = _own_policy_open_startup_violation(profile_cfg)
+            return profile_runtime_cfg, profile_cfg, violation, manager
+
+        profile_runtime_cfg, profile_cfg, violation, manager = await asyncio.to_thread(load)
+        self._subscribe_plugin_rewire(manager, profile_name, profile_home)
         self._snapshot_profile_busy_modes(profile_name, profile_runtime_cfg)
         if violation:
             raise MultiplexConfigError(
@@ -1888,6 +1894,18 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                 return hashlib.sha256(("hermes-mux:" + val.strip()).encode("utf-8", "surrogatepass")).hexdigest()[:16]
         return None
 
+    async def _create_adapter_off_loop(self, platform: Platform, config: Any) -> Optional[BasePlatformAdapter]:
+        from gateway.adapter_factory import create_adapter_async
+        return await create_adapter_async(self, platform, config)
+
+    def _seed_adapter_config(self, config: Any) -> None:
+        """In-memory runner defaults, shared by sync and prepared factories."""
+        if hasattr(config, "extra") and isinstance(config.extra, dict):
+            config.extra.setdefault("group_sessions_per_user", self.config.group_sessions_per_user)
+            config.extra.setdefault(
+                "thread_sessions_per_user", getattr(self.config, "thread_sessions_per_user", False)
+            )
+
     def _create_adapter(self, platform: Platform, config: Any) -> Optional[BasePlatformAdapter]:
         """Create an adapter bound to this runner (every lifecycle path goes through here so
         adapters can resolve inbound profile routes before handlers or connect())."""
@@ -1897,24 +1915,13 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         return adapter
 
     async def _create_adapter_off_loop_deps(self, platform: Platform, config: Any) -> Optional[BasePlatformAdapter]:
-        """``_create_adapter`` for async callers: a registered platform's dependency probe + lazy
-        install runs in the executor first, and the create that follows never re-runs the installer
-        on the loop (#125607). Inline, a minutes-long pm install froze the event loop until the
-        liveness watchdog killed the gateway (exit 75)."""
-        from gateway.platform_registry import platform_registry
-        # None (no registered entry) leaves create_adapter / the built-in path to decide as before.
-        deps_ok = await self._run_in_executor_with_context(platform_registry.ensure_deps, platform.value)
-        with platform_registry.deps_resolved_off_loop(deps_ok):
-            return self._create_adapter(platform, config)
+        """Off-loop adapter preparation and dependency install for async callers."""
+        return await self._create_adapter_off_loop(platform, config)
 
     def _instantiate_adapter(self, platform: Platform, config: Any) -> Optional[BasePlatformAdapter]:
         """Instantiate the adapter for a platform: plugin registry first, then built-ins."""
         from gateway.run import _instantiate_builtin_adapter
-        if hasattr(config, "extra") and isinstance(config.extra, dict):
-            config.extra.setdefault("group_sessions_per_user", self.config.group_sessions_per_user)
-            config.extra.setdefault(
-                "thread_sessions_per_user", getattr(self.config, "thread_sessions_per_user", False)
-            )
+        self._seed_adapter_config(config)
         with _log_suppressed(logging.DEBUG, "Platform registry lookup for '%s' failed: %s", platform.value):
             from gateway.platform_registry import platform_registry
             if platform_registry.is_registered(platform.value):

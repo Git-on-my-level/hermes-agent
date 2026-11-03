@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import re
+import threading
 from pathlib import Path
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from typing import Dict, List, Optional, Any, Callable
@@ -215,6 +216,7 @@ def _getenv_str(name: str, default: str = "") -> str:
     return val if (val := _getenv(name, default)) is not None else default
 
 
+_bundled_plugin_scan_lock = threading.Lock()
 _Platform__bundled_plugin_names: Optional[set] = None  # cached outside the enum: never a member
 _Platform__bundled_plugin_aliases: Optional[dict] = None  # manifest ``name:`` (lower) -> directory name
 _retired_platform_keys_cache: Optional[dict] = None
@@ -272,10 +274,10 @@ class Platform(Enum):
         value = value.strip().lower()
         if value in cls._value2member_map_:
             return cls._value2member_map_[value]
-        bundled_names, bundled_aliases = cls._bundled_plugin_platforms()
-        registered = value in bundled_names
+        names, aliases = cls.bundled_plugin_platforms()
+        registered = value in names
         if not registered:
-            alias = bundled_aliases.get(value)
+            alias = aliases.get(value)
             if alias is not None:
                 # A bundled platform whose plugin.yaml ``name:`` differs from its directory (e.g. dir
                 # "a2a", name "a2a-platform") is configured under the manifest name — ``plugins
@@ -294,11 +296,8 @@ class Platform(Enum):
 
     @classmethod
     def _bundled_plugin_platforms(cls) -> tuple[set, dict]:
-        """:meth:`_scan_bundled_plugin_platforms`, scanned once per process."""
-        global _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases
-        if _Platform__bundled_plugin_names is None or _Platform__bundled_plugin_aliases is None:
-            _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases = cls._scan_bundled_plugin_platforms()
-        return _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases
+        """:meth:`bundled_plugin_platforms`, scanned once per process (serialized)."""
+        return cls.bundled_plugin_platforms()
 
     @classmethod
     def _add_pseudo_member(cls, value: str) -> "Platform":
@@ -308,6 +307,18 @@ class Platform(Enum):
         cls._value2member_map_[value] = pseudo
         cls._member_map_[pseudo._name_] = pseudo
         return pseudo
+
+    @classmethod
+    def bundled_plugin_platforms(cls) -> tuple[set, dict]:
+        """Process snapshot of the serving source's bundled platforms (including aliases).
+
+        Serialize cold readers too: config loads for different profiles can run in workers.
+        """
+        global _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases
+        with _bundled_plugin_scan_lock:
+            if _Platform__bundled_plugin_names is None:
+                _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases = cls._scan_bundled_plugin_platforms()
+            return _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases
 
     @classmethod
     def _scan_bundled_plugin_platforms(cls) -> tuple[set, dict]:
