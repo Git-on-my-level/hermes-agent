@@ -7,11 +7,14 @@ from gateway.config import Platform
 async def create_adapter_async(runner, platform, config):
     """Keep disk/dependency work out of reconnect and profile-reload tasks.
 
-    Builtin (unregistered) factories also construct off-loop.
-    Telegram's synchronous constructor has no loop affinity. Other plugin factories can
-    create loop-owned resources, so only their load/probe/validation phase runs in a worker.
+    When callers stub ``runner._create_adapter`` (or for Telegram / builtin factories),
+    construction runs off-loop through that seam. For registered non-Telegram plugins on the
+    default seam, only load/probe/validation runs in a worker so factories retain loop affinity.
     """
-    if platform is Platform.TELEGRAM:
+    from gateway.run_adapters import GatewayAdapterLifecycleMixin
+    raw_create = getattr(runner, "_create_adapter", None)
+    default_create = getattr(raw_create, "__func__", None) is GatewayAdapterLifecycleMixin._create_adapter
+    if not default_create or platform is Platform.TELEGRAM:
         return await asyncio.to_thread(runner._create_adapter, platform, config)
     from gateway.platform_registry import platform_registry
     if not platform_registry.is_registered(platform.value):
