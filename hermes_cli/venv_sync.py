@@ -759,11 +759,14 @@ def _finish_source_update(root: Path, *, current: bool, pending: Path) -> None:
         # by its own entry point (the TUI/web freshness gates), not here.
         try:
             _sync_source_dependencies(root, arm=not completed)
-        except Exception:
+        except Exception as exc:
             # A sync failure is an automatic completion failure too, armed or not: without
             # recording it, every relaunch bypasses the retry backoff and starts the same
             # expensive repair again (a supervised gateway did so on every restart, #163855).
-            record_failed_sync(root)
+            # A disk-floor refusal already consumed one attempt inside require_source_write_space.
+            from pm.disk_space import DiskFloorError
+            if not isinstance(exc, DiskFloorError):
+                record_failed_sync(root)
             raise
         if completed:
             clear_completion(root)
