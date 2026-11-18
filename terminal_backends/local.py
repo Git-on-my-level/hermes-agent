@@ -377,6 +377,8 @@ def _scrubbed_env(parts, plugin_strip: frozenset, fix_path) -> dict:
     from terminal_backends.env_passthrough import scoped_passthrough_additions
     strip_folded = {k.upper() for k in plugin_strip}  # case-folded like _filter_secret_env
     out.update((k, v) for k, v in scoped_passthrough_additions(out).items() if k.upper() not in strip_folded)
+    from agent.session_client_env import apply_session_secrets
+    apply_session_secrets(out, excluded=plugin_strip)
     path_key = _path_env_key(out)
     # Keep bare ``hermes`` invocations available to child jobs even when the gateway was launched by a
     # service manager or cron without the console script's directory on PATH. The terminal environment
