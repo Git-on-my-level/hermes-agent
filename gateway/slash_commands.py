@@ -128,7 +128,7 @@ def _restart_notify_payload(event: MessageEvent) -> dict:
     return data
 
 
-def _spawn_detached_update(hermes_cmd, output_path, exit_code_path) -> None:
+def _spawn_detached_update(hermes_cmd, output_path, exit_code_path, *, env=None) -> None:
     """Spawn ``hermes update --gateway`` detached so it survives the gateway restart it may trigger.
     setsid is portable (works where ``systemd-run --user`` lacks a D-Bus session); ``--gateway``
     enables file-based IPC so interactive prompts are forwarded; PYTHONUNBUFFERED lets the gateway
@@ -141,11 +141,13 @@ def _spawn_detached_update(hermes_cmd, output_path, exit_code_path) -> None:
     reap = getattr(importlib.import_module("hermes_cli._subprocess_compat"), "reap_in_background", None)
     if sys.platform == "win32":
         from hermes_cli._subprocess_compat import popen_detached
+        command = hermes_cmd if env is not None else [sys.executable, "-m", "hermes_cli.main"]
         # detached-spawn: ok — /update runs `hermes update`, which must outlive the gateway it restarts
         proc = popen_detached(
             [sys.executable, "-c", _WINDOWS_UPDATE_HELPER, str(output_path), str(exit_code_path),
-             sys.executable, "-m", "hermes_cli.main", "update", "--gateway"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+             *command, "update", "--gateway"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            **({"env": env} if env is not None else {}))
         if reap is not None:
             reap(proc)
         return
@@ -163,7 +165,8 @@ def _spawn_detached_update(hermes_cmd, output_path, exit_code_path) -> None:
     setsid_bin = shutil.which("setsid")
     argv = [setsid_bin, "bash", "-c", update_cmd] if setsid_bin else ["bash", "-c", update_cmd]
     # detached-spawn: ok — /update runs `hermes update`, which must outlive the gateway it restarts
-    proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                            **({"env": env} if env is not None else {}))
     if reap is not None:
         reap(proc)  # the gateway outlives most /update runs: an unreaped child is a zombie until restart
 
@@ -1502,9 +1505,18 @@ class GatewaySlashCommandsMixin(
 
         git_dir = project_root / '.git'
 
-        if not git_dir.exists():
-            return t("gateway.update.not_git_repo")
-        hermes_cmd = _resolve_hermes_bin()
+        update_env = None
+        if git_dir.exists():
+            hermes_cmd = _resolve_hermes_bin()
+        else:
+            from gateway.update_source import snapshot_update_command
+            hermes_cmd = snapshot_update_command(project_root)
+            if not hermes_cmd:
+                return t("gateway.update.not_git_repo")
+            # The serving launcher pins this to the snapshot. Let the checkout's
+            # updater resolve its own install stamp and bootstrap root instead.
+            update_env = dict(os.environ)
+            update_env.pop("HERMES_INSTALL_ROOT", None)
         if not hermes_cmd:
             return t("gateway.update.hermes_cmd_not_found")
         if self._update_in_flight():  # before any write: the marker names who answers its prompts
@@ -1528,7 +1540,8 @@ class GatewaySlashCommandsMixin(
         _tmp_pending.replace(pending_path)
         exit_code_path.unlink(missing_ok=True)
         try:
-            _spawn_detached_update(hermes_cmd, output_path, exit_code_path)
+            _spawn_detached_update(hermes_cmd, output_path, exit_code_path,
+                                   **({"env": update_env} if update_env is not None else {}))
         except Exception as e:
             pending_path.unlink(missing_ok=True)
             exit_code_path.unlink(missing_ok=True)
