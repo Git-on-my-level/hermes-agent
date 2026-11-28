@@ -6,6 +6,7 @@ import pytest
 from gateway.session_authority import LiveSession, SessionAuthority
 from gateway.session_controls import AuthorityConnection
 from gateway.session_group_controls import GROUP_METHODS
+from gateway.session_authority import admission_row
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session
 from tui_gateway.contracts.registry import CANONICAL_METHODS, METHODS
@@ -53,4 +54,44 @@ async def test_declared_params_gate_canonical_verbs_before_their_handlers(owner)
         CANONICAL_METHODS['session.mutate'].result.model_validate(applied['result'])
         assert db.sessions.get('s').title == 'Declared'
     finally:
+        await connection.close()
+
+
+@pytest.mark.asyncio
+async def test_receipt_by_input_id_uses_exact_principal_and_session(owner):
+    connection, db = owner
+    authority = connection.authority
+    seed_session(db, 'other-session', 'test')
+    authority.sessions['other-session'] = LiveSession(None, 'other-route')
+    original, _ = db.admissions.admit(epoch=authority.epoch, principal_id=connection.actor.subject,
+                                      session_id='s', request_id='input-1', payload={'text': 'synthetic'})
+    other = AuthorityConnection(authority, object(), {'user_id': 'other'})
+    try:
+        async def lookup(client, **params):
+            return await client.dispatch({'id': 1, 'method': 'prompt.receipt', 'params': params})
+
+        receipt = await lookup(connection, session_id='s', input_id='input-1')
+        assert receipt['result']['admission_id'] == original.admission_id
+        assert receipt['result']['status'] == 'queued'
+        assert (await lookup(other, session_id='s', input_id='input-1'))['error']['data']['reason'] == 'not_found'
+        wrong_session = await lookup(connection, session_id='other-session', input_id='input-1')
+        assert wrong_session['error']['data']['reason'] == 'not_found'
+        for identity in ({}, {'input_id': []}, {'admission_id': 42},
+                         {'input_id': 'input-1', 'admission_id': original.admission_id}):
+            error = (await lookup(connection, session_id='s', **identity))['error']
+            assert error['data']['reason'] == 'invalid_params'
+
+        claim = db.admissions.claim(epoch=authority.epoch, session_id='s')
+        claim_row = admission_row(claim)
+        live = authority.sessions['s']
+        live.settling[original.admission_id] = claim_row
+        db.admissions.settle(epoch=authority.epoch, admission_id=original.admission_id,
+                             generation=claim.generation, outcome='interrupted')
+        receipt = await lookup(connection, session_id='s', input_id='input-1')
+        assert receipt['result']['status'] == 'started'
+        del live.settling[original.admission_id]
+        receipt = await lookup(connection, session_id='s', input_id='input-1')
+        assert (receipt['result']['status'], receipt['result']['outcome']) == ('terminal', 'interrupted')
+    finally:
+        await other.close()
         await connection.close()

@@ -5106,7 +5106,8 @@ export interface CanonicalShellExecParams {
 }
 export interface PromptReceiptParams {
   session_id: string
-  admission_id: string
+  admission_id?: string | null
+  input_id?: string | null
   include_result?: boolean | null
 }
 /** ``result`` / ``usage``: the structured turn result committed at settlement, only with ``include_result`` on a terminal admission that saved one. */
@@ -7757,7 +7758,7 @@ export interface CanonicalRpcMethods {
   'prompt.history.add': { params: PromptHistoryAddParams; result: PromptHistoryAddResult }
   /** The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions. */
   'prompt.history.list': { params: ProfileParams; result: PromptHistoryListResult }
-  /** Current receipt of one admission the caller submitted (or controls). */
+  /** Current receipt by admission_id, or by the caller's own input_id if the submission acknowledgement was lost. Supply exactly one. */
   'prompt.receipt': { params: PromptReceiptParams; result: PromptReceiptResult }
   /** Cancel a still-queued admission and admit the edited prompt as a new admission at the back of the FIFO, in one write bound to the replaced admission. Refusals: admission_started, admission_conflict (the submission_id replaced another admission), queue_full, unsupported_control, not_found. */
   'prompt.replace_queued': { params: CanonicalReplaceQueuedParams; result: AdmissionStatus }
