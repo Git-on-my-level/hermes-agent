@@ -188,6 +188,10 @@ def _error_text(error: Any) -> str:
 # A reset delay at or above this is a plan window (minutes-to-hours), not a short throttle:
 # the overload ladder's own ceiling is 300 s, so anything longer is quota exhaustion by shape.
 _ZAI_QUOTA_WINDOW_SECONDS = 60.0
+_ZAI_CODING_OVERLOAD_ENDPOINTS = (
+    "api.z.ai/api/coding/paas/v4",
+    "open.bigmodel.cn/api/coding/paas/v4",
+)
 
 
 def is_zai_coding_overload_error(*, base_url: str | None, model: str | None, error: Any) -> bool:
@@ -197,9 +201,10 @@ def is_zai_coding_overload_error(*, base_url: str | None, model: str | None, err
     # The shared parser's precedence keeps the shortest explicit wait, so a short
     # "retry after 10 s" throttle inside a long quota window still retries here.
     reset = reset_delay_from_message(text)
+    lower_url = (base_url or "").lower()
     return (
         getattr(error, "status_code", None) == 429
-        and "api.z.ai/api/coding/paas/v4" in (base_url or "").lower()
+        and any(endpoint in lower_url for endpoint in _ZAI_CODING_OVERLOAD_ENDPOINTS)
         and "glm-5" in (model or "").lower()
         and not (reset is not None and reset >= _ZAI_QUOTA_WINDOW_SECONDS)
         and any(
