@@ -255,7 +255,7 @@ def serving_command(root: Path, argv: list[str]) -> list[str] | None:
     # source tree; plugin/dependency finders remain available for other names.
     roots = sorted({p.stem for p in snapshot.glob('*.py')} |
                    {p.name for p in snapshot.iterdir() if p.is_dir() and (p / '__init__.py').is_file()})
-    code = f"""import sys, os, runpy
+    code = f"""import os, sys, runpy;
 from importlib.machinery import PathFinder
 snapshot = {str(snapshot)!r}
 roots = set({roots!r})
@@ -282,8 +282,8 @@ from pathlib import Path
 from hermes_cli.runtime_state import lease_generation, lease_directory
 lease_generation(Path({str(generation / 'venv')!r}))
 lease_directory(Path(snapshot))
-sys.argv = {argv!r}
-runpy.run_module({module!r}, run_name='__main__')
+sys.argv = {argv!r};
+runpy.run_module({module!r}, run_name='__main__', alter_sys=True)
 """
     return [str(venv_python(generation / "venv")), "-I", "-c", code]
 
