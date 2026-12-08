@@ -776,7 +776,9 @@ Failed Fork CI log excerpt:
         if new_sha == failed_sha:
             return False
         self.assert_candidate(new_sha)
-        changed = self.git_text("diff", "--name-only", f"{failed_sha}..{new_sha}", cwd=self.candidate).splitlines()
+        changed = self.git_text(
+            "diff", "--name-only", "--no-renames", f"{failed_sha}..{new_sha}", cwd=self.candidate,
+        ).splitlines()
         touched_gates = _touches_protected_gates(changed)
         if touched_gates:
             raise SyncError(

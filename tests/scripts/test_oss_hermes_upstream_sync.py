@@ -649,7 +649,7 @@ def test_ci_fix_refuses_protected_gate_modifications(tmp_path):
         if args[0] == "env":
             current["sha"] = OTHER_SHA
             return sync_module.Result(0, "edited workflow")
-        if args[:3] == ["git", "diff", "--name-only"]:
+        if args[:4] == ["git", "diff", "--name-only", "--no-renames"]:
             return sync_module.Result(0, ".github/workflows/fork-ci.yml\nscripts/run_tests.sh\n")
         return sync_module.Result(0)
 
@@ -657,6 +657,7 @@ def test_ci_fix_refuses_protected_gate_modifications(tmp_path):
     engine = make_sync(tmp_path, runner, max_ci_rounds=2)
     with pytest.raises(sync_module.SyncError, match="protected qualification gates"):
         engine.push_wait_and_stabilize()
+    assert any(call[:4] == ["git", "diff", "--name-only", "--no-renames"] for call in runner.calls)
     assert not any(call[:3] == ["git", "push", "--atomic"] for call in runner.calls)
 
 
