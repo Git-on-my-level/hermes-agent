@@ -127,25 +127,32 @@ def test_zai_overload_ceiling_makes_long_tier_reachable(monkeypatch):
 
 
 def test_zai_rate_limit_family_preserves_adaptive_and_quota_boundaries():
-    endpoint = "https://api.z.ai/api/coding/paas/v4"
-    for model in ("glm-5.2", "glm-5.3-flash", "GLM-5.4"):
-        for payload in (
-            {"code": "1302"},
-            {"code": "1305"},
-            {"message": "Rate limit reached for requests"},
-            {"message": "Temporarily overloaded"},
-            {"message": "Rate limit reached for requests. Retry after 10 s"},
-        ):
-            error = SimpleNamespace(status_code=429, body={"error": payload})
-            assert retry_utils.is_zai_coding_overload_error(base_url=endpoint, model=model, error=error)
-            for attempt in range(1, retry_utils.zai_coding_overload_retry_ceiling() + 2):
-                wait, policy = adaptive_rate_limit_backoff(
-                    attempt, base_url=endpoint, model=model, error=error, default_wait=2.0,
+    endpoints = (
+        "https://api.z.ai/api/coding/paas/v4",
+        "https://open.bigmodel.cn/api/coding/paas/v4",
+    )
+    endpoint = endpoints[0]
+    for active_endpoint in endpoints:
+        for model in ("glm-5.2", "glm-5.3-flash", "GLM-5.4"):
+            for payload in (
+                {"code": "1302"},
+                {"code": "1305"},
+                {"message": "Rate limit reached for requests"},
+                {"message": "Temporarily overloaded"},
+                {"message": "Rate limit reached for requests. Retry after 10 s"},
+            ):
+                error = SimpleNamespace(status_code=429, body={"error": payload})
+                assert retry_utils.is_zai_coding_overload_error(
+                    base_url=active_endpoint, model=model, error=error,
                 )
-                if attempt <= 3:
-                    assert (wait, policy) == (2.0, "zai_coding_overload_short")
-                else:
-                    assert policy == "zai_coding_overload_long"
+                for attempt in range(1, retry_utils.zai_coding_overload_retry_ceiling() + 2):
+                    wait, policy = adaptive_rate_limit_backoff(
+                        attempt, base_url=active_endpoint, model=model, error=error, default_wait=2.0,
+                    )
+                    if attempt <= 3:
+                        assert (wait, policy) == (2.0, "zai_coding_overload_short")
+                    else:
+                        assert policy == "zai_coding_overload_long"
 
     excluded = [
         ("https://api.openai.com/v1", "glm-5.3-flash", 429, "1302"),
