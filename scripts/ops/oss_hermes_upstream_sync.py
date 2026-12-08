@@ -555,7 +555,7 @@ A retirement must leave no active cherry-pick or sequencer state. Do not prepare
                     f"committed candidate.\n\n{base_prompt}"
                 )
             started = self.monotonic()
-            result = self._run_hermes_once(prompt, f"{heading} attempt {attempt}/{attempts}")
+            result = self._run_hermes_with_drain_wait(prompt, f"{heading} attempt {attempt}/{attempts}")
             error = self._verify_delegation_result(result, before_sha, retirement_marker)
             if error is None:
                 return
@@ -595,6 +595,19 @@ A retirement must leave no active cherry-pick or sequencer state. Do not prepare
         if retirement_marker and retirement_marker in result.stdout:
             return None
         return "Delegation left HEAD unchanged without an explicit retirement marker"
+
+    def _run_hermes_with_drain_wait(self, prompt: str, heading: str) -> Result:
+        """Wait out transient hermes-gateway draining without burning retry attempts."""
+        max_waits = 18  # 18 * 20s = 6 min (> hermes-gateway TimeoutStopSec=240s)
+        for wait_idx in range(max_waits + 1):
+            result = self._run_hermes_once(prompt, heading)
+            if not _is_gateway_draining(result) or wait_idx == max_waits:
+                return result
+            delay = min(20, self.remaining_seconds())
+            if delay <= 0:
+                return result
+            self.sleeper(delay)
+        return result  # pragma: no cover
 
     def _run_hermes_once(self, prompt: str, heading: str) -> Result:
         isolated = self.delegation_command(prompt, yolo=True)
@@ -893,6 +906,11 @@ Failed Fork CI log excerpt:
             "+refs/heads/prod:refs/remotes/fork/prod",
             "+refs/heads/main:refs/remotes/fork/main",
         )
+
+
+def _is_gateway_draining(result: Result) -> bool:
+    output = f"{result.stdout}\n{result.stderr}".lower()
+    return result.returncode != 0 and ("gateway draining" in output or "service_draining" in output)
 
 
 def _unsupported_yolo(result: Result) -> bool:

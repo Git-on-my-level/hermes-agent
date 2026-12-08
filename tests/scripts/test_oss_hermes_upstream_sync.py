@@ -698,6 +698,33 @@ def test_post_land_fork_ci_apply_timeout_does_not_fail_landed_sync(tmp_path):
     assert engine.receipt.tip_verification == {"prod": CANDIDATE, "main": CANDIDATE}
 
 
+def test_delegation_waits_out_gateway_draining_without_burning_attempts(tmp_path):
+    calls = {"n": 0}
+    sleeps = []
+
+    def handle(args, cwd):
+        if args[:3] == ["git", "rev-parse", "HEAD"]:
+            return sync_module.Result(0, (OTHER_SHA if calls["n"] >= 3 else CANDIDATE) + "\n")
+        if args[:3] == ["git", "status", "--porcelain"]:
+            return sync_module.Result(0)
+        if args[:4] == ["git", "rev-parse", "--verify", "CHERRY_PICK_HEAD"]:
+            return sync_module.Result(1)
+        if args[0] == "env":
+            calls["n"] += 1
+            if calls["n"] < 3:
+                return sync_module.Result(1, "Gateway draining: service_draining", "")
+            return sync_module.Result(0, "ported cleanly")
+        return sync_module.Result(0)
+
+    runner = FakeRunner(handle)
+    engine = make_sync(tmp_path, runner, max_delegation_attempts=1)
+    engine.sleeper = lambda sec: sleeps.append(sec)
+    engine.delegate("e" * 40, "conflict")
+
+    assert calls["n"] == 3
+    assert sleeps == [20, 20]
+
+
 def test_failed_ci_round_one_delegates_fix_and_lands_on_round_two(tmp_path):
     current = {"sha": CANDIDATE}
     fixed = {"done": False}
