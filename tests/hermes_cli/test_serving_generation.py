@@ -55,6 +55,7 @@ def installed(tmp_path, monkeypatch):
     return root, generation
 
 
+@pytest.mark.spawns_gateway_lookalike
 def test_failed_update_boots_old_code_without_mutable_checkout(tmp_path, monkeypatch):
     root, generation = installed(tmp_path, monkeypatch)
     assert sg.record_completed_generation(root, {"commit": "abc123", "dirty": False})
@@ -161,6 +162,7 @@ def test_direct_gateway_and_profile_cli_use_completed_pair(tmp_path, monkeypatch
     assert sg.serving_command(root, ["hermes", "update"]) is None
 
 
+@pytest.mark.spawns_gateway_lookalike
 def test_serving_fences_preloaded_editable_finder_and_validates_resources(tmp_path, monkeypatch):
     import shutil
     import sysconfig
@@ -345,3 +347,26 @@ raise SystemExit(0)
     assert 'Code updated!' not in result.stdout
     assert 'restart gateways separately' not in result.stdout
     assert sg.read_generation(root) is None
+
+
+@pytest.mark.parametrize(
+    ('argv_template', 'expected_profile'),
+    [
+        (['/opt/hermes/main.py', '--profile', 'default', 'gateway', 'run', '--quiet', '--idle-exit'], 'default'),
+        (['/opt/hermes/main.py', '-p', 'shipping', 'gateway', 'run'], 'shipping'),
+        (['{root}/gateway/run.py', '--quiet'], None),
+    ],
+)
+def test_serving_command_matches_gateway_process_identity(tmp_path, monkeypatch, argv_template, expected_profile):
+    """Completed serving-snapshot commands must match upstream gateway cmdline identity so `gateway stop` sees them."""
+    root, _generation = installed(tmp_path, monkeypatch)
+    assert sg.record_completed_generation(root, {'commit': 'abc123', 'dirty': False})
+    argv = [part.format(root=root) for part in argv_template]
+    cmd = sg.serving_command(root, argv)
+    assert cmd is not None
+    from gateway.status import looks_like_gateway_runtime_command_line, profile_flag_value
+
+    cmdline = ' '.join(cmd)
+    assert looks_like_gateway_runtime_command_line(cmdline) is True
+    assert profile_flag_value(cmdline) == expected_profile
+
