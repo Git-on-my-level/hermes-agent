@@ -140,13 +140,20 @@ def _error_text(error: Any) -> str:
     return " ".join(str(part) for part in parts if part is not None).lower()
 
 
+_ZAI_CODING_OVERLOAD_ENDPOINTS = (
+    "api.z.ai/api/coding/paas/v4",
+    "open.bigmodel.cn/api/coding/paas/v4",
+)
+
+
 def is_zai_coding_overload_error(*, base_url: str | None, model: str | None, error: Any) -> bool:
     """Admit transient Z.AI Coding Plan GLM-5 rate limits and overloads;
     quota-marked plan-window exhaustion still fails fast."""
     text = _error_text(error)
+    lower_url = (base_url or "").lower()
     return (
         getattr(error, "status_code", None) == 429
-        and "api.z.ai/api/coding/paas/v4" in (base_url or "").lower()
+        and any(endpoint in lower_url for endpoint in _ZAI_CODING_OVERLOAD_ENDPOINTS)
         and "glm-5" in (model or "").lower()
         and not any(
             rx.search(text)
