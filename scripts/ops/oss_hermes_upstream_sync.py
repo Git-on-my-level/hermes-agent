@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -35,6 +36,12 @@ FOCUSED_TESTS = (
     "tests/hermes_cli/test_fork_autoupdate_invariants.py",
     "tests/hermes_cli/test_update_converge.py",
 )
+PROTECTED_GATE_FILES = frozenset((
+    "scripts/check_fork_features.py",
+    "scripts/run_tests.sh",
+    *FOCUSED_TESTS,
+))
+PROTECTED_GATE_PREFIXES = (".github/workflows/",)
 
 
 class SyncError(RuntimeError):
@@ -291,10 +298,16 @@ def check_install(
         now: float | None = None) -> list[str]:
     """Require durable timer presence and a last receipt that is not failed or stale."""
     failures: list[str] = []
+    service_text = ""
     for unit in (SERVICE_NAME, UNIT_NAME):
         result = runner(["systemctl", "cat", unit], None, False)
         if result.returncode or not result.stdout.strip():
             failures.append(f"{unit} is missing")
+        elif unit == SERVICE_NAME:
+            service_text = result.stdout
+    notify_path = _extract_service_notify_cmd(service_text)
+    if notify_path and not (notify_path.is_file() and os.access(notify_path, os.X_OK)):
+        failures.append(f"configured notify command is not executable: {notify_path}")
     enabled = runner(["systemctl", "is-enabled", UNIT_NAME], None, False)
     if enabled.returncode or enabled.stdout.strip() != "enabled":
         failures.append(f"{UNIT_NAME} is not enabled")
@@ -315,6 +328,31 @@ def check_install(
         except (OSError, ValueError, TypeError):
             failures.append("last sync receipt is unreadable")
     return failures
+
+
+def _extract_service_notify_cmd(service_text: str) -> Path | None:
+    for line in service_text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("ExecStart="):
+            continue
+        try:
+            tokens = shlex.split(stripped.partition("=")[2])
+        except ValueError:
+            return None
+        for idx, token in enumerate(tokens):
+            if token == "--notify-cmd" and idx + 1 < len(tokens):
+                return Path(tokens[idx + 1])
+            if token.startswith("--notify-cmd="):
+                return Path(token.partition("=")[2])
+    return None
+
+
+def _touches_protected_gates(paths: Iterable[str]) -> list[str]:
+    return sorted({
+        path for path in paths
+        if path in PROTECTED_GATE_FILES
+        or any(path.startswith(prefix) for prefix in PROTECTED_GATE_PREFIXES)
+    })
 
 
 def touches_actuator(paths: Iterable[str]) -> list[str]:
@@ -468,10 +506,17 @@ class UpstreamSync:
                 continue
             picked = self.git("cherry-pick", commit, cwd=self.candidate, check=False)
             if picked.returncode:
-                self.delegate(commit, "The kept delta cherry-pick stopped on a conflict or an empty change.")
+                self.delegate(
+                    commit,
+                    "The kept delta cherry-pick stopped on a conflict or an empty change.",
+                    reapply_cherry_pick=True,
+                )
             self.assert_clean_candidate()
 
-    def delegate(self, commit: str, reason: str) -> None:
+    def delegate(self, commit: str, reason: str, *, reapply_cherry_pick: bool = False) -> None:
+        self.remaining_seconds()
+        before_sha = self.git_text("rev-parse", "HEAD", cwd=self.candidate)
+        retirement_marker = f"RETIRED_COMMIT: {commit}"
         base_prompt = f"""{reason}
 Kept fork commit: {commit}.
 Work only in this candidate worktree: {self.candidate}. Do not modify any other checkout or worktree.
@@ -480,17 +525,27 @@ Do not push to prod or main, do not approve or merge anything, and do not mutate
 Preserve existing tests and scripts/check_fork_features.py coverage. Re-port the kept delta unless it can be retired.
 Retire a kept delta only when its existing contract test passes without the hunk; run that test before retiring it.
 Resolve the current cherry-pick if one is active, run the relevant tests, and finish with a clean committed candidate.
+If you retire this commit without adding a new commit on HEAD, include the exact line `{retirement_marker}` in your final response.
 A retirement must leave no active cherry-pick or sequencer state. Do not prepare a partial result and call it success."""
         self._delegate_with_retries(
             base_prompt=base_prompt,
             heading=f"delegate {commit[:10]}",
             failure_message=f"Hermes delegation failed while re-porting {commit}",
+            commit=commit,
+            before_sha=before_sha,
+            retirement_marker=retirement_marker,
+            reapply_cherry_pick=reapply_cherry_pick,
         )
 
-    def _delegate_with_retries(self, *, base_prompt: str, heading: str, failure_message: str) -> None:
+    def _delegate_with_retries(
+            self, *, base_prompt: str, heading: str, failure_message: str,
+            commit: str | None = None, before_sha: str | None = None,
+            retirement_marker: str | None = None, reapply_cherry_pick: bool = False) -> None:
         attempts = max(1, self.config.max_delegation_attempts)
         for attempt in range(1, attempts + 1):
             self.remaining_seconds()
+            if attempt > 1 and reapply_cherry_pick and commit and before_sha:
+                self._restore_aborted_cherry_pick(commit, before_sha)
             prompt = base_prompt
             if attempt > 1:
                 prompt = (
@@ -501,28 +556,64 @@ A retirement must leave no active cherry-pick or sequencer state. Do not prepare
                 )
             started = self.monotonic()
             result = self._run_hermes_once(prompt, f"{heading} attempt {attempt}/{attempts}")
-            if result.returncode == 0 and self._is_clean_candidate():
+            error = self._verify_delegation_result(result, before_sha, retirement_marker)
+            if error is None:
                 return
             if attempt == attempts:
                 if result.returncode != 0:
                     raise SyncError(failure_message)
-                self.assert_clean_candidate()
-                return
+                raise SyncError(error)
             elapsed = self.monotonic() - started
             if elapsed < 60 and self.config.delegation_backoff_seconds > 0:
                 delay = min(self.config.delegation_backoff_seconds * attempt, self.remaining_seconds())
                 if delay > 0:
                     self.sleeper(delay)
 
+    def _restore_aborted_cherry_pick(self, commit: str, before_sha: str) -> None:
+        """If a crashed attempt aborted the cherry-pick without advancing HEAD, re-apply it."""
+        if self.git_text("rev-parse", "HEAD", cwd=self.candidate) != before_sha:
+            return
+        try:
+            self.assert_clean_candidate()
+        except SyncError:
+            return
+        self.git("cherry-pick", commit, cwd=self.candidate, check=False)
+
+    def _verify_delegation_result(
+            self, result: Result, before_sha: str | None, retirement_marker: str | None) -> str | None:
+        if result.returncode != 0:
+            return f"Hermes exited {result.returncode}"
+        try:
+            self.assert_clean_candidate()
+        except SyncError as exc:
+            return str(exc)
+        if before_sha is None:
+            return None
+        after_sha = self.git_text("rev-parse", "HEAD", cwd=self.candidate)
+        if after_sha != before_sha:
+            return None
+        if retirement_marker and retirement_marker in result.stdout:
+            return None
+        return "Delegation left HEAD unchanged without an explicit retirement marker"
+
     def _run_hermes_once(self, prompt: str, heading: str) -> Result:
         isolated = self.delegation_command(prompt, yolo=True)
-        result = self.runner(isolated, self.candidate, False)
+        result = self._invoke_hermes(isolated)
         if result.returncode and _unsupported_yolo(result):
             self.remaining_seconds()
             isolated = self.delegation_command(prompt, yolo=False)
-            result = self.runner(isolated, self.candidate, False)
+            result = self._invoke_hermes(isolated)
         append_run_log(self.config.state_root, self.receipt.run_id, heading, result)
         return result
+
+    def _invoke_hermes(self, argv: Sequence[str]) -> Result:
+        try:
+            return self.runner(argv, self.candidate, False)
+        except subprocess.TimeoutExpired as exc:
+            self.remaining_seconds()
+            stdout = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            stderr = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+            return Result(124, stdout, f"{stderr}\nHermes delegation timed out".strip())
 
     def delegation_command(self, prompt: str, *, yolo: bool) -> list[str]:
         """Model auth is inherited; GitHub write credentials are not."""
@@ -550,12 +641,6 @@ A retirement must leave no active cherry-pick or sequencer state. Do not prepare
             "GIT_SSH_COMMAND=/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes",
             *argv,
         ]
-
-    def _is_clean_candidate(self) -> bool:
-        if self.git_text("status", "--porcelain", cwd=self.candidate):
-            return False
-        cherry_pick = self.git("rev-parse", "--verify", "CHERRY_PICK_HEAD", cwd=self.candidate, check=False)
-        return cherry_pick.returncode != 0
 
     def assert_clean_candidate(self) -> None:
         if self.git_text("status", "--porcelain", cwd=self.candidate):
@@ -677,6 +762,7 @@ Work only in this candidate worktree: {self.candidate}. Do not modify any other 
 Do not perform gateway lifecycle operations: no gateway install, start, stop, restart, converge, or deployment.
 Do not push to prod or main, do not approve or merge anything, and do not mutate any remote refs.
 Diagnose and fix the Fork CI failures while preserving scripts/check_fork_features.py and fork contract tests.
+Do not modify workflow files (.github/workflows/*), scripts/check_fork_features.py, scripts/run_tests.sh, or focused gate tests.
 Run the affected tests locally and commit a clean fix commit on HEAD.
 
 Failed Fork CI log excerpt:
@@ -690,6 +776,12 @@ Failed Fork CI log excerpt:
         if new_sha == failed_sha:
             return False
         self.assert_candidate(new_sha)
+        changed = self.git_text("diff", "--name-only", f"{failed_sha}..{new_sha}", cwd=self.candidate).splitlines()
+        touched_gates = _touches_protected_gates(changed)
+        if touched_gates:
+            raise SyncError(
+                "CI-fix delegation modified protected qualification gates: " + ", ".join(touched_gates)
+            )
         return True
 
     def qualify_and_land(self) -> None:
@@ -749,10 +841,14 @@ Failed Fork CI log excerpt:
         script = self.candidate / "scripts" / "fork_ci_apply.sh"
         if not script.is_file():
             return
-        result = self.runner(
-            ["env", f"FORK_CI_REPO={self.config.fork_repo}", "bash", str(script)],
-            self.candidate, False,
-        )
+        try:
+            result = self.runner(
+                ["env", f"FORK_CI_REPO={self.config.fork_repo}", "bash", str(script)],
+                self.candidate, False,
+            )
+        except (SyncError, subprocess.TimeoutExpired, OSError) as exc:
+            print(f"Warning: fork_ci_apply.sh failed after landing: {exc}", file=sys.stderr)
+            return
         if result.returncode:
             append_run_log(self.config.state_root, self.receipt.run_id, "fork_ci_apply", result)
             print(f"Warning: fork_ci_apply.sh exited {result.returncode}", file=sys.stderr)

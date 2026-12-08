@@ -476,6 +476,8 @@ def test_yolo_retry_stops_at_the_run_budget(tmp_path):
             return sync_module.Result(0, f"{'d' * 40}\n")
         if args[:3] == ["git", "cherry", "HEAD"]:
             return sync_module.Result(0, "- equivalent\n")
+        if args[:3] == ["git", "rev-parse", "HEAD"]:
+            return sync_module.Result(0, CANDIDATE + "\n")
         if args[0] == "env":
             hermes_calls["n"] += 1
             clock["now"] = clock["deadline"]
@@ -544,6 +546,8 @@ def test_delegation_retries_failed_and_dirty_attempts_and_logs_output(tmp_path):
     prompts = []
 
     def handle(args, cwd):
+        if args[:3] == ["git", "rev-parse", "HEAD"]:
+            return sync_module.Result(0, (OTHER_SHA if attempts["n"] == 3 else CANDIDATE) + "\n")
         if args[0] == "env":
             attempts["n"] += 1
             prompts.append(args[-1])
@@ -566,6 +570,131 @@ def test_delegation_retries_failed_and_dirty_attempts_and_logs_output(tmp_path):
     log_text = (tmp_path / "state" / "reports" / "20261110-020000.log").read_text(encoding="utf-8")
     assert "HTTP 429 transient" in log_text
     assert "pass 3 done" in log_text
+
+
+def test_delegation_refuses_silent_drop_and_reapplies_aborted_cherry_pick(tmp_path):
+    commit = "a" * 40
+    attempts = {"n": 0}
+
+    def handle(args, cwd):
+        if args[:3] == ["git", "rev-parse", "HEAD"]:
+            return sync_module.Result(0, CANDIDATE + "\n")
+        if args[:3] == ["git", "status", "--porcelain"]:
+            return sync_module.Result(0)
+        if args[:4] == ["git", "rev-parse", "--verify", "CHERRY_PICK_HEAD"]:
+            return sync_module.Result(1)
+        if args[0] == "env":
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                return sync_module.Result(1, "", "crashed after abort")
+            return sync_module.Result(0, "nothing to commit", "")
+        return sync_module.Result(0)
+
+    runner = FakeRunner(handle)
+    engine = make_sync(tmp_path, runner, max_delegation_attempts=2)
+    with pytest.raises(sync_module.SyncError, match="without an explicit retirement marker"):
+        engine.delegate(commit, "conflict", reapply_cherry_pick=True)
+    assert ["git", "cherry-pick", commit] in runner.calls
+
+    # Explicit retirement marker is accepted when clean and exit 0.
+    retire_runner = FakeRunner(lambda args, cwd: (
+        sync_module.Result(0, CANDIDATE + "\n") if args[:3] == ["git", "rev-parse", "HEAD"]
+        else sync_module.Result(1) if args[:4] == ["git", "rev-parse", "--verify", "CHERRY_PICK_HEAD"]
+        else sync_module.Result(0, f"Verified contract test.\nRETIRED_COMMIT: {commit}\n") if args[0] == "env"
+        else sync_module.Result(0)
+    ))
+    retire_engine = make_sync(tmp_path, retire_runner, max_delegation_attempts=1)
+    retire_engine.delegate(commit, "patch-equivalent")
+
+
+def test_delegation_retries_after_command_timeout_while_budget_remains(tmp_path):
+    attempts = {"n": 0}
+
+    def handle(args, cwd):
+        if args[:3] == ["git", "rev-parse", "HEAD"]:
+            return sync_module.Result(0, (OTHER_SHA if attempts["n"] == 2 else CANDIDATE) + "\n")
+        if args[:3] == ["git", "status", "--porcelain"]:
+            return sync_module.Result(0)
+        if args[:4] == ["git", "rev-parse", "--verify", "CHERRY_PICK_HEAD"]:
+            return sync_module.Result(1)
+        if args[0] == "env":
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise sync_module.subprocess.TimeoutExpired(args, 7200, output="partial", stderr="slow")
+            return sync_module.Result(0, "finished on retry")
+        return sync_module.Result(0)
+
+    runner = FakeRunner(handle)
+    engine = make_sync(tmp_path, runner, max_delegation_attempts=2)
+    engine.delegate("b" * 40, "conflict")
+    assert attempts["n"] == 2
+    log_text = (tmp_path / "state" / "reports" / "20261110-020000.log").read_text(encoding="utf-8")
+    assert "Hermes delegation timed out" in log_text
+
+
+def test_ci_fix_refuses_protected_gate_modifications(tmp_path):
+    current = {"sha": CANDIDATE}
+
+    def handle(args, cwd):
+        if args[:3] == ["git", "rev-parse", "HEAD"]:
+            return sync_module.Result(0, current["sha"] + "\n")
+        if args[:3] == ["git", "status", "--porcelain"]:
+            return sync_module.Result(0)
+        if args[:4] == ["git", "rev-parse", "--verify", "CHERRY_PICK_HEAD"]:
+            return sync_module.Result(1)
+        if args[:3] == ["gh", "run", "list"]:
+            return sync_module.Result(0, json.dumps([ci_run(sha=CANDIDATE, conclusion="failure")]))
+        if args[:3] == ["gh", "run", "view"]:
+            return sync_module.Result(0, "FAILED tests/foo.py")
+        if args[0] == "env":
+            current["sha"] = OTHER_SHA
+            return sync_module.Result(0, "edited workflow")
+        if args[:3] == ["git", "diff", "--name-only"]:
+            return sync_module.Result(0, ".github/workflows/fork-ci.yml\nscripts/run_tests.sh\n")
+        return sync_module.Result(0)
+
+    runner = FakeRunner(handle)
+    engine = make_sync(tmp_path, runner, max_ci_rounds=2)
+    with pytest.raises(sync_module.SyncError, match="protected qualification gates"):
+        engine.push_wait_and_stabilize()
+    assert not any(call[:3] == ["git", "push", "--atomic"] for call in runner.calls)
+
+
+def test_check_install_verifies_configured_notify_cmd(tmp_path):
+    notify = tmp_path / "notify"
+    service = f"[Service]\nExecStart=/usr/bin/python3 /usr/local/lib/x.py run --notify-cmd {notify}\n"
+    runner = FakeRunner(lambda args, cwd: sync_module.Result(
+        0, "active\n" if args[1] == "is-active"
+        else "enabled\n" if args[1] == "is-enabled"
+        else service if args[2] == sync_module.SERVICE_NAME
+        else "[Timer]\n",
+    ))
+
+    failures = sync_module.check_install(runner, state_root=tmp_path)
+    assert any("not executable" in failure for failure in failures)
+
+    notify.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    notify.chmod(0o755)
+    assert sync_module.check_install(runner, state_root=tmp_path) == []
+
+
+def test_post_land_fork_ci_apply_timeout_does_not_fail_landed_sync(tmp_path):
+    runner = FakeRunner()
+    base = green_handler(runner)
+
+    def handle(args, cwd):
+        if args[0] == "env" and any("fork_ci_apply.sh" in str(arg) for arg in args):
+            raise sync_module.SyncError("Upstream sync exceeded its overall 10-hour budget")
+        return base(args, cwd)
+
+    runner.handler = handle
+    engine = make_sync(tmp_path, runner)
+    script = engine.candidate / "scripts" / "fork_ci_apply.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+
+    engine.qualify_and_land()
+    assert engine.receipt.tip_verification == {"prod": CANDIDATE, "main": CANDIDATE}
 
 
 def test_failed_ci_round_one_delegates_fix_and_lands_on_round_two(tmp_path):
