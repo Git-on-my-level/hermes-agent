@@ -3524,14 +3524,10 @@ def systemd_install(
     if enable_on_startup:
         _run_systemctl(["enable", get_service_name()], system=system, check=True, timeout=30)
 
-    print()
-    print(f"✓ {scope_label.capitalize()} service {'installed and enabled' if enable_on_startup else 'installed'}!")
-    print()
-    print("Next steps:")
+    print(f"\n✓ {scope_label.capitalize()} service {'installed and enabled' if enable_on_startup else 'installed'}!\n\nNext steps:")
     print(f"  {sudo}hermes gateway start{scope_flag}              # Start the service")
     print(f"  {sudo}hermes gateway status{scope_flag}             # Check status")
-    print(f"  journalctl {user_flag}-u {get_service_name()} -f  # View logs")
-    print()
+    print(f"  journalctl {user_flag}-u {get_service_name()} -f  # View logs\n")
 
     if system:
         configured_user = _read_systemd_user_from_unit(unit_path)
@@ -3540,6 +3536,8 @@ def systemd_install(
             _ensure_system_service_linger(configured_user)
     else:
         _ensure_linger_enabled()
+        from hermes_cli.update_converge import maybe_install_converge_agent
+        maybe_install_converge_agent()
 
     print_systemd_scope_conflict_warning()
     print_legacy_unit_warning()

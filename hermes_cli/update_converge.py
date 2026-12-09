@@ -64,6 +64,11 @@ def read_pin_file(path: Path) -> str:
         return ""
 
 
+def _converge_env_disabled() -> bool:
+    # health: allow HX002 -- installer-time env opt-out shared across install.sh and gateway install
+    return os.environ.get("HERMES_NO_CONVERGE", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def load_converge_settings(cfg: Optional[dict[str, Any]] = None) -> ConvergeSettings:
     if cfg is None:
         from hermes_cli.config import load_config
@@ -87,8 +92,10 @@ def load_converge_settings(cfg: Optional[dict[str, Any]] = None) -> ConvergeSett
     from hermes_cli.update_channel import git_update_target
 
     remote, branch = git_update_target(cfg)
+    raw_enabled = updates.get("converge")
+    enabled = False if _converge_env_disabled() else (True if raw_enabled is None else bool(raw_enabled))
     return ConvergeSettings(
-        enabled=bool(updates.get("converge")),
+        enabled=enabled,
         pin=pin,
         interval=max(60, interval),
         busy_sla=max(0.0, sla),
@@ -602,11 +609,16 @@ WantedBy=timers.target
 
 
 def _install_linux_converge(settings: ConvergeSettings) -> int:
+    from hermes_cli.gateway_service_owner import refuse_temp_home_service_write
+
+    service_body = generate_converge_systemd_service(settings)
+    if refuse_temp_home_service_write(service_body, "converge systemd service"):
+        return 1
     unit_dir = _systemd_user_dir()
     unit_dir.mkdir(parents=True, exist_ok=True)
     service_path = unit_dir / "hermes-converge.service"
     timer_path = unit_dir / "hermes-converge.timer"
-    service_path.write_text(generate_converge_systemd_service(settings), encoding="utf-8")
+    service_path.write_text(service_body, encoding="utf-8")
     timer_path.write_text(generate_converge_systemd_timer(settings), encoding="utf-8")
     cmds = [
         ["systemctl", "--user", "daemon-reload"],
@@ -654,11 +666,12 @@ def _launchd_converge_domains() -> list[str]:
 
 
 def _install_macos_converge(settings: ConvergeSettings) -> int:
-    from hermes_cli.gateway import _launchctl_bootstrap, _refuse_temp_home_service_write
+    from hermes_cli.gateway import _launchctl_bootstrap
+    from hermes_cli.gateway_service_owner import refuse_temp_home_service_write
 
     plist_path = converge_plist_path()
     body = generate_converge_plist(settings)
-    if _refuse_temp_home_service_write(body, "converge launchd plist"):
+    if refuse_temp_home_service_write(body, "converge launchd plist"):
         return 1
     plist_path.parent.mkdir(parents=True, exist_ok=True)
     plist_path.write_text(body, encoding="utf-8")
@@ -717,6 +730,8 @@ def uninstall_converge_agent() -> int:
 
 def maybe_install_converge_agent() -> None:
     """Best-effort hook from ``hermes gateway install`` when converge is enabled."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
     if sys.platform not in ("darwin",) and not sys.platform.startswith("linux"):
         return
     if not load_converge_settings().enabled:

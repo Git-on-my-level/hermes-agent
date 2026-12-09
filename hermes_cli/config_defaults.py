@@ -2356,8 +2356,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # in host config so the count is not the official origin/main shortcut.
         "remote": "origin",
         "branch": "main",
-        # Idle converge onto the update channel tip, or updates.pin if set. Off by default.
-        "converge": False,
+        # Idle converge onto the update channel tip, or updates.pin if set. On by default; set false to opt out.
+        "converge": True,
         "pin": "",
         "pin_file": "",
         "converge_interval": 1800,
