@@ -105,8 +105,9 @@ class _LeasedStream(httpx.AsyncByteStream):
 class PoolGeneration(httpx.AsyncBaseTransport):
     """One ``httpx.AsyncHTTPTransport`` plus a count of the requests still using it."""
 
-    def __init__(self, **transport_kwargs) -> None:
-        self._inner = httpx.AsyncHTTPTransport(**transport_kwargs)
+    def __init__(self, *, _inner_factory=None, **transport_kwargs) -> None:
+        self._inner = (_inner_factory(transport_kwargs) if _inner_factory is not None
+                       else httpx.AsyncHTTPTransport(**transport_kwargs))
         self._active = 0
         self._retired = False
         self._closed = False

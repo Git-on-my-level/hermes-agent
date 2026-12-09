@@ -54,13 +54,16 @@ jobs:
         uses: ./.github/actions/check-clean-worktree
 
   tests:
-    name: Python tests
+    name: Python tests (${{ matrix.slice }}/6)
     if: github.repository == 'Git-on-my-level/hermes-agent'
     runs-on: ubuntu-latest
-    # Post-sync suite is past 40k tests. A 4-vCPU public runner can take ~100m
-    # on a good day and was cancelled at ~50% after 120m on a slow one
-    # (run 39847663513). Stay at or above 180.
-    timeout-minutes: 180
+    # Post-sync v1.0+ suite is past 100k tests (>3.5h on a single 4-vCPU runner).
+    # Partition into 6 parallel slices via HERMES_TEST_SLICE, matching upstream tests.yml.
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
@@ -84,13 +87,16 @@ jobs:
       - name: Set up locked Python and test dependencies
         uses: ./.github/actions/setup-pm
         with:
-          extras: '["all", "telegram", "anthropic", "bedrock", "mistral", "fal", "modal", "daytona", "parallel-web", "keychain"]'
+          packages: pnpm
+          extras: '["all", "anthropic", "bedrock", "mistral", "fal", "modal", "daytona", "vercel", "parallel-web", "keychain"]'
           test-environment: 'true'
           prune-python-cache: true
 
       - name: Run tests
         run: scripts/run_tests.sh
         env:
+          HERMES_TEST_SLICE: ${{ matrix.slice }}/6
+          HERMES_TEST_FORKSERVER: "1"
           HERMES_TEST_WORKERS: "4"
           HERMES_TEST_FILE_TIMEOUT: "600"
           OPENROUTER_API_KEY: ""

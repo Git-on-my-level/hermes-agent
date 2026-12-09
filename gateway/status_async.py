@@ -50,3 +50,24 @@ async def flush_pending():
     batch = _batches.get(asyncio.get_running_loop())
     if batch is not None:
         await asyncio.shield(batch['task'])
+
+
+def flush_pending_sync(timeout: float = 2.0) -> bool:
+    """Drain queued async status snapshots from synchronous callers (e.g. sync flush/tests)."""
+    from gateway.status import publish_runtime_status as publish
+    import time
+    deadline = time.monotonic() + max(float(timeout), 0.0)
+    try:
+        fut = _executor.submit(lambda: None)
+        fut.result(timeout=max(deadline - time.monotonic(), 0.0))
+    except Exception:
+        return False
+    for batch in list(_batches.values()):
+        while batch['pending']:
+            key = next(iter(batch['pending']))
+            context, snapshot = batch['pending'].pop(key)
+            try:
+                context.run(lambda s=snapshot: publish(**s))
+            except Exception as exc:
+                logger.warning('Runtime status preparation failed: %s', exc)
+    return True
