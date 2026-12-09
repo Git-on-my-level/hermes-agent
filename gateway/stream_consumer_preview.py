@@ -294,16 +294,18 @@ class StreamCommentaryPreviewMixin:
             _plat = getattr(getattr(self.adapter, "platform", None), "value", None)
             _platform_name = str(_plat or getattr(self.adapter, "name", "")).lower()
             _needs_reply_anchor = _platform_name in ("buzz", "slack", "mattermost", "feishu")
-            result = await self.adapter.send(
-                chat_id=self.chat_id,
-                content=text,
-                reply_to=self._initial_reply_to_id if _needs_reply_anchor else None,
-                metadata=(
-                    {**(self._metadata_for_send(expect_edits=True) or {}), "_interim_send": True}
-                    if preview_delivery
-                    else _md
-                ),
-            )
+            from gateway.platforms.helpers import reply_file_off
+            with reply_file_off(preview_delivery):
+                result = await self.adapter.send(
+                    chat_id=self.chat_id,
+                    content=text,
+                    reply_to=self._initial_reply_to_id if _needs_reply_anchor else None,
+                    metadata=(
+                        {**(self._metadata_for_send(expect_edits=True) or {}), "_interim_send": True}
+                        if preview_delivery
+                        else _md
+                    ),
+                )
             # Note: do NOT set _already_sent = True here.
             # Commentary messages are interim status updates (e.g. "Using browser
             # tool..."), not the final response. Setting already_sent would cause

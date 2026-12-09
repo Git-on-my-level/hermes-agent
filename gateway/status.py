@@ -181,6 +181,9 @@ def _get_runtime_status_writer() -> _RuntimeStatusWriter:
 
 def flush_runtime_status(timeout: float = 2.0) -> bool:
     """Wait boundedly for all runtime-status updates submitted so far."""
+    from gateway.status_async import flush_pending_sync
+    if not flush_pending_sync(timeout=timeout):
+        return False
     writer = _runtime_status_writer
     return True if writer is None else writer.flush(timeout=timeout)
 

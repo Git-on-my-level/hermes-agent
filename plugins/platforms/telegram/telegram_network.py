@@ -104,12 +104,17 @@ def _telegram_ssl_context() -> ssl.SSLContext:
         return _ssl_context
 
 
+def _build_inner_transport(transport_kwargs: dict) -> httpx.AsyncBaseTransport:
+    """Construct the inner httpx transport (seam patched by lifecycle tests)."""
+    return httpx.AsyncHTTPTransport(**transport_kwargs)
+
+
 def _build_generation(transport_kwargs: dict) -> PoolGeneration:
     """One pool generation, built on a worker thread: the shared ssl context build (truststore)
     and the httpx transport constructor both stalled the loop when they ran inline."""
     built = dict(transport_kwargs)
     built.setdefault("verify", _telegram_ssl_context())
-    return PoolGeneration(**built)
+    return PoolGeneration(_inner_factory=_build_inner_transport, **built)
 # One request's whole fallback walk shares this CONNECT budget: half the adapter's 30s telegram-send
 # deadline, so the walk ends with its own (safely retryable) ConnectTimeout before that deadline fires
 # and masks it as an ambiguous, non-retryable TimeoutError (#136412).

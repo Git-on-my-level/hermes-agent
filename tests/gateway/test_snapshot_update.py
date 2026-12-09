@@ -64,6 +64,7 @@ async def test_update_uses_only_proven_checkout(tmp_path, monkeypatch, proof):
         path_command = None
     monkeypatch.setattr("shutil.which", lambda name, path=None: path_command if name == "hermes" else None)
     monkeypatch.setattr(slash, "__file__", str(source / "gateway" / "slash_commands.py"))
+    monkeypatch.setattr(slash, "project_root_str", lambda: str(source))
     monkeypatch.setattr(run, "_hermes_home", tmp_path)
     monkeypatch.setenv("HERMES_INSTALL_ROOT", str(source))
     monkeypatch.setattr("hermes_cli.config.is_managed", lambda: False)

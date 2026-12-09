@@ -43,7 +43,7 @@ async def test_pausing_a_finished_job_is_refused_with_its_reason(isolated_profil
     _web_server_cron._call_cron_for_profile("worker_alpha", "_with_job", job["id"], finish)
 
     with pytest.raises(HTTPException) as exc:
-        await _rt_cron.pause_cron_job(job["id"], profile="worker_alpha")
+        await _rt_cron.pause_cron_job(job["id"], _rt_cron.CronJobPause(reason="test"), profile="worker_alpha")
 
     assert exc.value.status_code == 409
     assert "no scheduled runs left" in exc.value.detail

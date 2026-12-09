@@ -15,12 +15,12 @@ async def test_concurrent_sessions_only_spawn_their_own_client_secrets(tmp_path,
     from gateway.session_local import local_session_info
     from gateway.session_policy import policy_scope
     from tools.code_execution_env import _build_child_env
-    from tools.environments.local import _make_run_env
+    from terminal_backends.local import _make_run_env
     home = _home(tmp_path, _CONFIG + 'terminal:\n  client_env_passthrough_secrets: [MULTICA_TOKEN, MULTICA_TASK_CONFIG_ROOT]\n')
     monkeypatch.setenv('MULTICA_TOKEN', 'gateway-must-not-leak')
     monkeypatch.setenv('MULTICA_TASK_CONFIG_ROOT', '/gateway-must-not-leak')
     owner, connection = await _owner(home, monkeypatch)
-    from tools import env_passthrough
+    from terminal_backends import env_passthrough
     monkeypatch.setattr(env_passthrough, 'scoped_passthrough_additions',
                         lambda present: {'MULTICA_TOKEN': 'profile-must-not-leak'})
     before = dict(os.environ)
@@ -62,7 +62,7 @@ async def test_concurrent_sessions_only_spawn_their_own_client_secrets(tmp_path,
         assert 'second-private-value' not in caplog.text
     finally:
         await connection.close()
-        owner.db.close()
+        owner.persistence.close()
 
 
 def test_client_secret_opt_in_is_exact_local_and_cannot_forward_hermes_credentials():

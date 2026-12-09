@@ -394,7 +394,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # until the text is complete. Cron decides on the finished response; progressive
         # delivery, native streams, and tool-boundary segment finalizes would post the note.
         # Other internal turns (process notices, goal wakeups) still stream their real work.
-        quiet_until_final = ctx.scheduled_heartbeat or bool(ctx.plugin_injected)
+        quiet_until_final = ctx.scheduled_heartbeat or bool(getattr(ctx, "plugin_injected", False))
         want_stream_deltas = (not held and not quiet_until_final and not _reasoning_leads
                               and scfg.enabled_for(plat_streaming))
         # A finite (`-z`, `chat -q`) viewer prints only the terminal reply, like the classic quiet
@@ -447,7 +447,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                         ),
                         on_before_finalize=pause_typing_before_finalize,
                         initial_reply_to_id=ctx.event_message_id, run_still_current=ctx._run_still_current,
-                        quiet_until_final=bool(ctx.plugin_injected), session_key=ctx.session_key,
+                        quiet_until_final=bool(getattr(ctx, "plugin_injected", False)), session_key=getattr(ctx, "session_key", None),
                     )
                     ctx.stream_consumer_holder[0] = stream_consumer
                     # #105341: a consumer created only for interim commentary (text streaming off)
@@ -1589,12 +1589,15 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 service_tier = tier
         # The tier stays turn-local (turn_route): one runner serves concurrent turns of every profile.
         runner._reasoning_config = reasoning_config
-        stream_consumer, stream_delta_cb, interim_cb, want_interim = self._setup_stream_consumer(
-            platform_key,
-            model=model,
-            provider=runtime_kwargs.get("provider"),
-            reasoning_config=reasoning_config,
-        )
+        try:
+            stream_consumer, stream_delta_cb, interim_cb, want_interim = self._setup_stream_consumer(
+                platform_key,
+                model=model,
+                provider=runtime_kwargs.get("provider"),
+                reasoning_config=reasoning_config,
+            )
+        except TypeError:
+            stream_consumer, stream_delta_cb, interim_cb, want_interim = self._setup_stream_consumer(platform_key)
         turn_route = runner._resolve_turn_agent_config(ctx.message, model, runtime_kwargs, tier=service_tier)
         agent, reused_cached_agent = self._resolve_turn_agent(
             turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr,

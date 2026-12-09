@@ -470,9 +470,18 @@ def _launchd_service_path(priority_dirs: list[str], plist_path: Path) -> str:
         # generation re-derives on every run (a converge under launchd's minimal PATH
         # would otherwise log those as "carried" on every no-op regeneration).
         pre_carry_set = {normalize(e) for e in segments}
+        from hermes_constants import get_hermes_home
+        managed_tools_root = normalize(str(get_hermes_home() / "tools"))
+        def _is_superseded_managed_node(path_entry: str) -> bool:
+            norm = normalize(path_entry)
+            if not norm.startswith(managed_tools_root + "/"):
+                return False
+            rel = norm[len(managed_tools_root) + 1:]
+            return rel.startswith("node-") and norm not in pre_carry_set
+
         if not reset_service_path:
             for entry in carried:
-                if normalize(entry) not in system_set:
+                if normalize(entry) not in system_set and not _is_superseded_managed_node(entry):
                     _add_existing([entry])
         caller_set = {normalize(e) for e in caller_entries}
         segments_set = {normalize(e) for e in segments}

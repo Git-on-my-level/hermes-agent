@@ -441,7 +441,7 @@ def test_a_transfer_brings_the_routines_paused_and_a_plain_keep_host_import_does
         with cron_jobs.use_cron_store(home):
             cron_jobs.create_job("Summarize the notes.", "every 1d", name=name)
     with cron_jobs.use_cron_store(src):
-        cron_jobs.pause_job(cron_jobs.create_job("Collect links.", "every 2h", name="Research notes")["id"])
+        cron_jobs.pause_job(cron_jobs.create_job("Collect links.", "every 2h", name="Research notes")["id"], reason="test")
     sender = (src / "cron/jobs.json").read_bytes()
     capsys.readouterr()
 
@@ -615,7 +615,7 @@ def test_moving_a_transferred_routine_over_runs_each_occurrence_once(homes, monk
 
     _tick(monkeypatch, src)
     with cron_jobs.use_cron_store(src):
-        cron_jobs.pause_job("Watch")
+        cron_jobs.pause_job("Watch", reason="test")
     with cron_jobs.use_cron_store(dst):
         resumed = cron_jobs.resume_job("Watch")
         assert cron_jobs.get_job(held["id"])["paused_reason"] == "user reason"

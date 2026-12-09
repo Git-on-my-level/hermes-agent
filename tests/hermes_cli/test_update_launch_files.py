@@ -60,6 +60,7 @@ def systemd_update(tmp_path, monkeypatch):
     monkeypatch.setattr(source_build, "prepare_source_dependencies", prepare_node)
     monkeypatch.setattr(source_build, "build_source_tui", lambda r, env: events.append(("tui build",)))
     monkeypatch.setattr("hermes_cli.venv_sync.publish_launchers", lambda r: None)
+    monkeypatch.setattr("hermes_cli.source_stamp.write_source_stamp", lambda *a, **k: {"commit": "a" * 40, "dirty": False})
     monkeypatch.setattr("hermes_cli.update_cmd_maint._run_post_update_maintenance", lambda **kw: True)
     monkeypatch.setattr(update_cmd, "_sweep_bytecode_after_update", lambda branch: None)
 

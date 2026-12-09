@@ -1065,7 +1065,7 @@ class SessionAuthority:
         if live is None:
             raise AuthorityRefusal('not_found')
         with live.event_stream.lock:
-            aid = row['admission_id']
+            aid = row.get('admission_id', admission_id)
             shown = shown or live.shown.get(aid)
             if shown is None:
                 # Read after the row: a terminal row whose completion is not yet published reads as

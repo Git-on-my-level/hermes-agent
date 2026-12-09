@@ -54,7 +54,7 @@ def _job(*, paused: bool = False) -> dict:
     job = _web_server_cron._call_cron_for_profile(
         "worker_alpha", "create_job", prompt="run now", schedule="every 1h", name="run-now-job")
     if paused:
-        job = _web_server_cron._call_cron_for_profile("worker_alpha", "pause_job", job["id"])
+        job = _web_server_cron._call_cron_for_profile("worker_alpha", "pause_job", job["id"], reason="test")
     return job
 
 

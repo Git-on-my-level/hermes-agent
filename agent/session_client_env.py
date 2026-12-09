@@ -49,7 +49,7 @@ def configured_names(config, key=CONFIG_KEY) -> frozenset:
 
 def configured_secret_names(config) -> frozenset:
     """Exact operator opt-ins; never control names or Hermes-owned credentials."""
-    from tools.env_passthrough import _is_hermes_provider_credential
+    from terminal_backends.env_passthrough import _is_hermes_provider_credential
     return frozenset(name for name in configured_names(config, SECRET_CONFIG_KEY)
                      if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name)
                      and not name.upper().startswith(('HERMES_', '_HERMES_'))
@@ -164,7 +164,7 @@ def session_secret_env() -> dict[str, str]:
     Recheck credential ownership at use time, just as terminal.env_passthrough does.
     Old frozen rules carry no opt-in. No values or names are registered globally.
     """
-    from tools.env_passthrough import _is_hermes_provider_credential
+    from terminal_backends.env_passthrough import _is_hermes_provider_credential
     bound = _BOUND.get()
     if bound is None or not bound[1] or bound[2] is None:
         return {}

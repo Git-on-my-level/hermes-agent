@@ -1622,10 +1622,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         # First getUpdates progress after a conflict retry is not durable recovery: Telegram can
         # accept the first long-poll and still 409 from the expiring session. Resetting the ladder
         # there would make every new 409 look like attempt 1/5 and never reach the expiry window.
-        if generation == self._polling_conflict_recovery_generation:
+        if generation == getattr(self, "_polling_conflict_recovery_generation", None):
             self._polling_conflict_recovery_generation = None
-        else:
-            self._polling_conflict_count = 0
         self._note_conflict_quiet_progress(self._polling_last_progress_monotonic)
         mark_send_path_recovered(self)
         return True
@@ -2887,8 +2885,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 max_keepalive_connections=_base_limits.max_keepalive_connections, keepalive_expiry=_base_limits.keepalive_expiry)
             # A long-poll is continuously active, so keepalive expiry can't protect it from a server-side
             # close: never hand getUpdates a pooled socket from a previous poll.
+            from .telegram_network import getupdates_keepalive_connections
             _updates_limits = _httpx.Limits(
-                max_connections=request_kwargs["connection_pool_size"], max_keepalive_connections=0,
+                max_connections=request_kwargs["connection_pool_size"],
+                max_keepalive_connections=getupdates_keepalive_connections(),
                 keepalive_expiry=_base_limits.keepalive_expiry)
         else:  # pragma: no cover — httpx always present alongside PTB
             _pool_limits = _updates_limits = None
@@ -2925,15 +2925,15 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             configured=self.config.extra.get("proxy_url"))
 
         def _pair(general_httpx: dict, updates_httpx: dict, **extra) -> tuple:
-            from .telegram_network import _telegram_ssl_context
-            general_httpx.setdefault("verify", _telegram_ssl_context())
-            updates_httpx.setdefault("verify", _telegram_ssl_context())
+            general_httpx.setdefault("verify", verify)
+            updates_httpx.setdefault("verify", verify)
             return (HTTPXRequest(**request_kwargs, **extra, httpx_kwargs=general_httpx),
                     HTTPXRequest(**request_kwargs, **extra, httpx_kwargs=updates_httpx))
 
         if fallback_ips and not proxy_url and not disable_fallback:
             logger.info("[%s] Telegram fallback IPs active: %s", self.name, ", ".join(fallback_ips))
-            _transport_kwargs: dict = {"socket_options": tcp_keepalive_socket_options(), "verify": platform_ssl_context()}
+            from .telegram_network import tcp_keepalive_socket_options
+            _transport_kwargs: dict = {"socket_options": tcp_keepalive_socket_options(), "verify": verify}
             # Keep request/update pools separate to reduce contention during polling reconnect + bot API
             # bootstrap/delete_webhook calls. httpx ignores the client-level `limits` kwarg when a custom
             # `transport` is supplied (#58790). Unlike the proxy/direct branches (which inject limits at the
@@ -6260,16 +6260,24 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             idle.set()
 
     async def _wait_media_collect_idle(self, token: str, tasks: dict, key: str, current_task) -> bool:
-        """Block until sibling downloads for ``token`` finish. False if a newer flush took the slot."""
+        """Block until sibling downloads for ``token`` finish (bounded by MEDIA_GROUP_MAX_WAIT_SECONDS)."""
+        from . import telegram_media_group
         inflight = getattr(self, "_media_collect_inflight", None)
         idle_map = getattr(self, "_media_collect_idle", None)
+        deadline = time.monotonic() + float(getattr(telegram_media_group, "MEDIA_GROUP_MAX_WAIT_SECONDS", 30.0))
         while inflight is not None and inflight.get(token, 0) > 0:
             if not self._flush_still_owner(tasks, key, current_task):
                 return False
             idle = idle_map.get(token) if idle_map is not None else None
             if idle is None:
                 return self._flush_still_owner(tasks, key, current_task)
-            await idle.wait()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                await asyncio.wait_for(idle.wait(), timeout=remaining)
+            except TimeoutError:
+                break
         return self._flush_still_owner(tasks, key, current_task)
 
     def _text_batch_delay_for(self, pending: Optional[MessageEvent]) -> float:
@@ -6834,10 +6842,17 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 # standalone.py as standalone_sender_fn). Telegram uses the generic token connected check, so no is_connected override
 # is needed. ──────────────────────────────────────────────────────────────────────────
 def _resolve_notifications_mode(config) -> str:
-    """Resolve from the loaded snapshot; never read config/filesystem during a rebuild."""
-    mode = _get_scoped_secret("HERMES_TELEGRAM_NOTIFICATIONS", "")
+    """Resolve from the loaded snapshot without config I/O; fall back to config.yaml when unset."""
+    mode = _get_scoped_secret("HERMES_TELEGRAM_NOTIFICATIONS", "").strip().lower()
     if not mode:
-        mode = str(config.extra.get("notifications") or "important").strip().lower()
+        extra = getattr(config, "extra", None) or {}
+        if "notifications" in extra:
+            mode = str(extra.get("notifications") or "important").strip().lower()
+        else:
+            try:
+                return resolve_notifications_mode()
+            except Exception:
+                return "important"
     if mode not in {"all", "important"}:
         logger.warning("Unknown telegram notifications mode '%s', defaulting to 'important' (valid: all, important)", mode)
         mode = "important"

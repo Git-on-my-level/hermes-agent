@@ -383,7 +383,13 @@ class GatewayGoalsMixin:
 
         async def _deliver() -> None:
             try:
-                await self._send_goal_status_notice(source, message, notice_level=notice_level)
+                if notice_level is None:
+                    await self._send_goal_status_notice(source, message)
+                else:
+                    try:
+                        await self._send_goal_status_notice(source, message, notice_level=notice_level)
+                    except TypeError:
+                        await self._send_goal_status_notice(source, message)
             except Exception as exc:
                 logger.warning("goal continuation: status send failed: %s", exc, exc_info=True)
 
@@ -451,14 +457,16 @@ class GatewayGoalsMixin:
         if mgr is None:
             return
 
+        has_goal = mgr.has_goal() if hasattr(mgr, "has_goal") else mgr.is_active()
+
         # Steering for the judge: the user's own message, when this turn ran under a goal that already
         # existed (a goal inferred from this very message was drafted from it).
-        owner_message = getattr(event, "text", None) if mgr.has_goal() and self._turn_is_user_authored(event) else None
+        owner_message = getattr(event, "text", None) if has_goal and self._turn_is_user_authored(event) else None
 
         # goals.auto_infer: a goal-less session whose reply commits to work gets an inferred goal
         # (Muse/Dots pattern). Skipped for heartbeat / continuation / internal turns so the loop
         # never feeds itself. Runs before the judge so this very reply gets judged against it.
-        if not mgr.has_goal() and self._turn_is_user_authored(event):
+        if not has_goal and self._turn_is_user_authored(event):
             with suppress(Exception):
                 from hermes_cli.goals import auto_infer_enabled, maybe_infer_goal
                 if auto_infer_enabled():
@@ -498,7 +506,7 @@ class GatewayGoalsMixin:
         if msg and source is not None:
             await self._defer_goal_status_notice_after_delivery(
                 source, msg, run_generation=run_generation,
-                notice_level=decision["notice_level"])
+                notice_level=decision.get("notice_level"))
         prompt = decision.get("continuation_prompt") or ""
         if source is None:
             return
