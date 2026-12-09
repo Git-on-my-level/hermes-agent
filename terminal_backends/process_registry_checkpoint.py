@@ -58,13 +58,9 @@ class ProcessCheckpointMixin:
                     # cwd, owner) stays in memory, whoever triggers the write (scoped or not).
                     if s.exited or s.sandbox_key:
                         continue
-                    # One registry holds every served profile. An unowned session is this
-                    # writer's (its spawn); a job adopted for another home keeps that home.
-                    owner = s.owner_home
-                    if not owner:
-                        s.owner_home = home
-                        owner = home
-                    if owner != home:
+                    # One registry holds every served profile. Each session records its home
+                    # before registration, so concurrent writers only persist their own jobs.
+                    if s.owner_home != home:
                         continue
                     # Backfill the start time so recovery can detect PID recycling
                     # even for sessions spawned before this field existed.
@@ -78,7 +74,7 @@ class ProcessCheckpointMixin:
                     entry["command"] = redact_sensitive_text(s.command, code_file=True)
                     entry["owner_task_id"] = s.owner_task_id or s.task_id
                     entry["owner_pid"] = owner_pid
-                    entry["owner_home"] = owner
+                    entry["owner_home"] = s.owner_home
                     entries.append(entry)
                 if extra_entries:
                     tracked_ids = {item.get("session_id") for item in entries}
@@ -203,10 +199,10 @@ class ProcessCheckpointMixin:
             # detached: no Popen handle, but can report status + kill; a worker spawn's output log
             # (and recorded exit) outlives its spawner, so tail it from the start.
             fields["output_log"] = log
-            session = ProcessSession(id=entry["session_id"], detached=True, **fields)
-            # Pin the adopting home before the session is visible to the next profile's
-            # rewrite. ``owner_home`` is absent on legacy rows; this home just claimed them.
-            session.owner_home = entry.get("owner_home") or home
+            session = ProcessSession(
+                id=entry["session_id"], detached=True,
+                owner_home=entry.get("owner_home") or home, **fields,
+            )
             if session.output_log:
                 self._track_started(session, self._log_reader_loop, f"proc-log-reader-{session.id}")
             else:

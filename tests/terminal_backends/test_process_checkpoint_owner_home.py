@@ -98,35 +98,29 @@ def test_second_profile_rewrite_keeps_the_first_homes_job(
     assert owner.get("proc_home_b") is None
 
 
-def test_write_under_another_home_does_not_claim_a_spawned_job(tmp_path, monkeypatch):
-    """A job checkpointed under A stays out of B's file when one registry writes both."""
-    home_a, home_b = _prepare(tmp_path, shared=False)
+@pytest.mark.parametrize("shared", [False, True])
+def test_interleaved_starts_keep_the_spawning_home(tmp_path, monkeypatch, shared):
+    home_a, home_b = _prepare(tmp_path, shared)
     key_a, key_b = hermes_home_key(home_a), hermes_home_key(home_b)
     registry = ProcessRegistry()
-    monkeypatch.setenv("HERMES_HOME", str(home_a))
-    registry._running["proc_spawned"] = ProcessSession(
-        id="proc_spawned",
-        command="sleep",
-        pid=1,
-        pid_scope="host",
-        host_start_time=1,
-        started_at=1.0,
-    )
-    registry._write_checkpoint()
 
     monkeypatch.setenv("HERMES_HOME", str(home_b))
-    registry._running["proc_other"] = ProcessSession(
-        id="proc_other",
-        command="other",
-        pid=1,
-        pid_scope="host",
-        host_start_time=1,
-        started_at=1.0,
-    )
-    registry._write_checkpoint()
+    session_b = ProcessSession(id="proc_b", command="sleep", pid=os.getpid())
+    # B has registered its process but has yet to write its checkpoint.
+    with monkeypatch.context() as deferred:
+        deferred.setattr(registry, "_write_checkpoint", lambda: None)
+        registry._track_started(session_b, lambda session: None, "reader-b")
 
-    rows_a, rows_b = _rows(home_a), _rows(home_b)
-    assert set(rows_a) == {"proc_spawned"}
-    assert rows_a["proc_spawned"]["owner_home"] == key_a
-    assert set(rows_b) == {"proc_other"}
-    assert rows_b["proc_other"]["owner_home"] == key_b
+    monkeypatch.setenv("HERMES_HOME", str(home_a))
+    session_a = ProcessSession(id="proc_a", command="sleep", pid=os.getpid())
+    registry._track_started(session_a, lambda session: None, "reader-a")
+    rows_a = _rows(home_a)
+
+    monkeypatch.setenv("HERMES_HOME", str(home_b))
+    registry._write_checkpoint()
+    rows_b = _rows(home_b)
+
+    assert set(rows_a) == {"proc_a"}
+    assert rows_a["proc_a"]["owner_home"] == key_a
+    assert set(rows_b) == ({"proc_a", "proc_b"} if shared else {"proc_b"})
+    assert rows_b["proc_b"]["owner_home"] == key_b
