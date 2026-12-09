@@ -348,3 +348,41 @@ def test_sticky_completion_backoff_and_receipt_alert_survive_repeated_ticks(tmp_
     pending.touch()
     uc.cmd_converge_tick(SimpleNamespace())
     assert len(calls)==4  # A cleared obligation resets the retry budget.
+
+
+def test_converge_defaults_enabled_and_allows_explicit_opt_out():
+    assert load_converge_settings({}).enabled is True
+    assert load_converge_settings({"updates": {}}).enabled is True
+    assert load_converge_settings({"updates": {"converge": False}}).enabled is False
+
+
+def test_linux_converge_install_refuses_temp_hermes_home(tmp_path, monkeypatch):
+    from hermes_cli import update_converge as uc
+
+    unit_dir = tmp_path / "systemd-user"
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(uc, "_systemd_user_dir", lambda: unit_dir)
+    assert uc._install_linux_converge(_s()) == 1
+    assert not unit_dir.exists()
+
+
+def test_maybe_install_converge_agent_respects_opt_out_and_pytest_guard(monkeypatch):
+    from hermes_cli import update_converge as uc
+
+    installed = []
+    monkeypatch.setattr(uc, "install_converge_agent", lambda: installed.append(True) or 0)
+    monkeypatch.setattr(uc.sys, "platform", "linux")
+
+    # Under pytest, the automatic hook stays inert unless PYTEST_CURRENT_TEST is cleared.
+    monkeypatch.setattr(uc, "load_converge_settings", lambda: _s(enabled=True))
+    uc.maybe_install_converge_agent()
+    assert installed == []
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(uc, "load_converge_settings", lambda: _s(enabled=False))
+    uc.maybe_install_converge_agent()
+    assert installed == []
+
+    monkeypatch.setattr(uc, "load_converge_settings", lambda: _s(enabled=True))
+    uc.maybe_install_converge_agent()
+    assert installed == [True]

@@ -3540,6 +3540,11 @@ def systemd_install(
             _ensure_system_service_linger(configured_user)
     else:
         _ensure_linger_enabled()
+        try:
+            from hermes_cli.update_converge import maybe_install_converge_agent
+            maybe_install_converge_agent()
+        except Exception:
+            pass
 
     print_systemd_scope_conflict_warning()
     print_legacy_unit_warning()

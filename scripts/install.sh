@@ -1265,6 +1265,10 @@ stage_complete() {
         "$INSTALL_DIR/.hermes/bin/hermes" update --set-channel "$CHANNEL" \
             || fail "could not save the $CHANNEL update channel" other
     fi
+    if [ -z "${HERMES_NO_CONVERGE:-}" ]; then
+        "$INSTALL_DIR/.hermes/bin/hermes" converge install </dev/null >/dev/null 2>&1 \
+            || log_warn "auto-converge timer skipped (no active service manager or opted out); run 'hermes converge install' later"
+    fi
     log_success "Hermes Agent install complete. Run: hermes"
 }
 
