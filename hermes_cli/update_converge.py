@@ -64,6 +64,10 @@ def read_pin_file(path: Path) -> str:
         return ""
 
 
+def _converge_env_disabled() -> bool:
+    return os.environ.get("HERMES_NO_CONVERGE", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def load_converge_settings(cfg: Optional[dict[str, Any]] = None) -> ConvergeSettings:
     if cfg is None:
         from hermes_cli.config import load_config
@@ -88,8 +92,9 @@ def load_converge_settings(cfg: Optional[dict[str, Any]] = None) -> ConvergeSett
 
     remote, branch = git_update_target(cfg)
     raw_enabled = updates.get("converge")
+    enabled = False if _converge_env_disabled() else (True if raw_enabled is None else bool(raw_enabled))
     return ConvergeSettings(
-        enabled=True if raw_enabled is None else bool(raw_enabled),
+        enabled=enabled,
         pin=pin,
         interval=max(60, interval),
         busy_sla=max(0.0, sla),

@@ -1,6 +1,8 @@
 """Policy tests for idle/after-turn SHA converge (no fleetctl)."""
 from __future__ import annotations
 
+import pytest
+
 from hermes_cli.update_converge import (
     ConvergeSettings,
     decide_converge,
@@ -350,10 +352,14 @@ def test_sticky_completion_backoff_and_receipt_alert_survive_repeated_ticks(tmp_
     assert len(calls)==4  # A cleared obligation resets the retry budget.
 
 
-def test_converge_defaults_enabled_and_allows_explicit_opt_out():
+def test_converge_defaults_enabled_and_allows_explicit_opt_out(monkeypatch):
+    monkeypatch.delenv("HERMES_NO_CONVERGE", raising=False)
     assert load_converge_settings({}).enabled is True
     assert load_converge_settings({"updates": {}}).enabled is True
     assert load_converge_settings({"updates": {"converge": False}}).enabled is False
+    monkeypatch.setenv("HERMES_NO_CONVERGE", "1")
+    assert load_converge_settings({}).enabled is False
+    assert load_converge_settings({"updates": {"converge": True}}).enabled is False
 
 
 def test_linux_converge_install_refuses_temp_hermes_home(tmp_path, monkeypatch):
@@ -366,12 +372,13 @@ def test_linux_converge_install_refuses_temp_hermes_home(tmp_path, monkeypatch):
     assert not unit_dir.exists()
 
 
+@pytest.mark.platforms("posix")
 def test_maybe_install_converge_agent_respects_opt_out_and_pytest_guard(monkeypatch):
     from hermes_cli import update_converge as uc
 
     installed = []
+    monkeypatch.delenv("HERMES_NO_CONVERGE", raising=False)
     monkeypatch.setattr(uc, "install_converge_agent", lambda: installed.append(True) or 0)
-    monkeypatch.setattr(uc.sys, "platform", "linux")
 
     # Under pytest, the automatic hook stays inert unless PYTEST_CURRENT_TEST is cleared.
     monkeypatch.setattr(uc, "load_converge_settings", lambda: _s(enabled=True))
@@ -386,3 +393,107 @@ def test_maybe_install_converge_agent_respects_opt_out_and_pytest_guard(monkeypa
     monkeypatch.setattr(uc, "load_converge_settings", lambda: _s(enabled=True))
     uc.maybe_install_converge_agent()
     assert installed == [True]
+
+
+@pytest.mark.platforms("posix")
+def test_systemd_user_install_calls_maybe_install_converge_agent(tmp_path, monkeypatch):
+    from hermes_cli import gateway as gw
+    from hermes_cli import update_converge as uc
+
+    unit_path = tmp_path / "systemd" / "hermes-gateway.service"
+    unit_path.parent.mkdir(parents=True)
+    hook_calls = []
+
+    monkeypatch.setattr(gw, "_select_systemd_scope", lambda system: False)
+    monkeypatch.setattr(gw, "_preflight_user_systemd", lambda: None)
+    monkeypatch.setattr(gw.gateway_service_owner, "refuse_foreign_systemd_unit", lambda *a, **k: None)
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: unit_path)
+    monkeypatch.setattr(gw, "generate_systemd_unit", lambda **k: "[Service]\nExecStart=/bin/true\n")
+    monkeypatch.setattr(gw.gateway_service_owner, "refuse_service_write", lambda *a, **k: False)
+    monkeypatch.setattr(gw, "_prepare_service_launcher", lambda **k: None)
+    monkeypatch.setattr(gw, "_run_systemctl", lambda *a, **k: None)
+    monkeypatch.setattr(gw, "_ensure_linger_enabled", lambda: None)
+    monkeypatch.setattr(gw, "print_systemd_scope_conflict_warning", lambda: None)
+    monkeypatch.setattr(gw, "print_legacy_unit_warning", lambda: None)
+    monkeypatch.setattr(uc, "maybe_install_converge_agent", lambda: hook_calls.append(True))
+
+    gw.systemd_install(force=True, system=False)
+    assert hook_calls == [True]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(
+    "repo_url,flags,env_extra,expected_calls",
+    [
+        (
+            "https://github.com/Git-on-my-level/hermes-agent.git",
+            ("--branch", "prod"),
+            {},
+            ["config set updates.branch prod", "converge install"],
+        ),
+        (
+            "https://github.com/Git-on-my-level/hermes-agent.git",
+            ("--branch", "prod", "--no-gateway-service"),
+            {},
+            [],
+        ),
+        (
+            "https://github.com/Git-on-my-level/hermes-agent.git",
+            ("--branch", "prod", "--commit", "a" * 40),
+            {},
+            [],
+        ),
+        (
+            "https://github.com/Git-on-my-level/hermes-agent.git",
+            ("--branch", "prod"),
+            {"HERMES_NO_CONVERGE": "1"},
+            [],
+        ),
+        (
+            "https://github.com/NousResearch/hermes-agent.git",
+            (),
+            {},
+            [],
+        ),
+        (
+            "https://github.com/Git-on-my-level/hermes-agent.git",
+            ("--channel", "stable"),
+            {},
+            ["update --set-channel stable"],
+        ),
+    ],
+)
+def test_install_sh_stage_complete_converge_gating(tmp_path, repo_url, flags, env_extra, expected_calls):
+    import os
+    import shlex
+    import subprocess
+    from pathlib import Path
+
+    install_sh = Path(__file__).resolve().parents[2] / "scripts" / "install.sh"
+    install_dir = tmp_path / "install"
+    bin_dir = install_dir / ".hermes" / "bin"
+    bin_dir.mkdir(parents=True)
+    log = tmp_path / "argv.log"
+    fake = bin_dir / "hermes"
+    fake.write_text(f'#!/bin/sh\necho "$*" >> {shlex.quote(str(log))}\nexit 0\n', encoding="utf-8")
+    fake.chmod(0o700)
+
+    args = " ".join(shlex.quote(f) for f in (*flags, "--json", "--manifest"))
+    script = f"source {shlex.quote(install_sh.as_posix())} {args} >/dev/null\nrun_stage complete\n"
+    env = {
+        **os.environ,
+        "HOME": tmp_path.as_posix(),
+        "HERMES_HOME": (tmp_path / "home").as_posix(),
+        "HERMES_INSTALL_DIR": install_dir.as_posix(),
+        "HERMES_REPO_URL": repo_url,
+        **env_extra,
+    }
+    env.pop("HERMES_NO_CONVERGE", None)
+    env.update(env_extra)
+    done = subprocess.run(
+        ["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60, check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    assert calls == expected_calls

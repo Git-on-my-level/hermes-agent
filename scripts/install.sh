@@ -1265,9 +1265,20 @@ stage_complete() {
         "$INSTALL_DIR/.hermes/bin/hermes" update --set-channel "$CHANNEL" \
             || fail "could not save the $CHANNEL update channel" other
     fi
-    if [ -z "${HERMES_NO_CONVERGE:-}" ]; then
-        "$INSTALL_DIR/.hermes/bin/hermes" converge install </dev/null >/dev/null 2>&1 \
-            || log_warn "auto-converge timer skipped (no active service manager or opted out); run 'hermes converge install' later"
+    if [ -z "${HERMES_NO_CONVERGE:-}" ] && [ "$GATEWAY_SERVICE" != "decline" ] && [ -z "$INSTALL_COMMIT" ]; then
+        local effective_channel="${CHANNEL:-$(chosen_channel)}"
+        local origin_url=""
+        origin_url="$(git -C "$INSTALL_DIR" remote get-url origin 2>/dev/null || printf '%s' "$REPO_URL")"
+        if [ -z "$effective_channel" ] && [ "$BRANCH" = "main" ] && is_official_repo "$origin_url"; then
+            effective_channel="stable"
+        fi
+        if [ "$effective_channel" != "stable" ]; then
+            if [ "$BRANCH" != "main" ]; then
+                "$INSTALL_DIR/.hermes/bin/hermes" config set updates.branch "$BRANCH" </dev/null >/dev/null 2>&1 || true
+            fi
+            "$INSTALL_DIR/.hermes/bin/hermes" converge install </dev/null >/dev/null 2>&1 \
+                || log_warn "auto-converge timer skipped (no active service manager or opted out); run 'hermes converge install' later"
+        fi
     fi
     log_success "Hermes Agent install complete. Run: hermes"
 }
