@@ -33,7 +33,14 @@ while IFS=$'\t' read -r name state id; do
     continue
   fi
   echo "disable $name ($id)"
-  gh workflow disable "$id" --repo "$REPO"
+  if ! err=$(gh workflow disable "$id" --repo "$REPO" 2>&1); then
+    if printf '%s' "$err" | grep -qiE 'HTTP 404|Not Found'; then
+      echo "skip    $name ($id: workflow file removed from default branch)"
+      continue
+    fi
+    printf '%s\n' "$err" >&2
+    exit 1
+  fi
   disabled=$((disabled + 1))
 done < <(gh workflow list --repo "$REPO" --all --limit 100)
 

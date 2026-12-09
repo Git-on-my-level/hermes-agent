@@ -804,3 +804,53 @@ def test_prune_old_worktrees_keeps_newest_two_prior_directories(tmp_path):
     remaining = sorted(entry.name for entry in worktrees.iterdir())
     assert remaining == ["20261015-020000", "20261022-020000"]
     assert any(call[:3] == ["git", "worktree", "prune"] for call in runner.calls)
+
+
+def test_prepare_disables_git_hooks_and_delegation_sets_lefthook_off(tmp_path):
+    runner = FakeRunner(lambda args, cwd: _prepare_result(args, ancestor=True) or sync_module.Result(0))
+    engine = make_sync(tmp_path, runner)
+    engine.prepare()
+
+    assert ["git", "config", "core.hooksPath", "/dev/null"] in runner.calls
+    command = engine.delegation_command("port one keep", yolo=True)
+    assert "LEFTHOOK=0" in command
+
+
+@pytest.mark.platforms("posix")
+def test_fork_ci_apply_skips_404_workflows_and_disables_remaining(tmp_path):
+    import os
+    import subprocess
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    disabled_log = tmp_path / "disabled.txt"
+    gh_stub = fake_bin / "gh"
+    gh_stub.write_text(
+        "#!/usr/bin/env bash\n"
+        "if [ \"$1\" = workflow ] && [ \"$2\" = list ]; then\n"
+        "  printf 'Fork CI\\tactive\\t1\\n'\n"
+        "  printf 'Lint (ruff + ty)\\tactive\\t2\\n'\n"
+        "  printf 'Deleted Workflow\\tactive\\t3\\n'\n"
+        "  printf 'New Upstream Workflow\\tactive\\t4\\n'\n"
+        "  exit 0\n"
+        "fi\n"
+        "if [ \"$1\" = workflow ] && [ \"$2\" = disable ]; then\n"
+        "  if [ \"$3\" = 3 ]; then\n"
+        "    echo 'HTTP 404: Not Found' >&2\n"
+        "    exit 1\n"
+        "  fi\n"
+        "  echo \"$3\" >> " + repr(str(disabled_log)) + "\n"
+        "  exit 0\n"
+        "fi\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    gh_stub.chmod(0o755)
+
+    script = Path(__file__).resolve().parents[2] / "scripts" / "fork_ci_apply.sh"
+    env = {**os.environ, "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}", "FORK_CI_REPO": "org/repo"}
+    done = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
+
+    assert done.returncode == 0, done.stderr
+    assert "skip    Deleted Workflow (3: workflow file removed from default branch)" in done.stdout
+    assert disabled_log.read_text(encoding="utf-8").splitlines() == ["4"]

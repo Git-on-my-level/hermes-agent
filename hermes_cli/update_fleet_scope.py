@@ -204,9 +204,9 @@ def _source_checkouts(argv, interpreter=()) -> set[Path]:
 
 def _foreign_of(roots: set[Path]) -> str | None:
     """A checkout from *roots* when none of them is the one running this update, else None."""
-    from hermes_cli.update_receipt import _updater_code_root
+    from hermes_cli.update_receipt import _same_checkout_root, _updater_code_root
     mine = _updater_code_root()
-    if mine is None or not roots or mine in roots:
+    if mine is None or not roots or any(_same_checkout_root(root, mine) for root in roots):
         return None
     return str(min(roots))
 
