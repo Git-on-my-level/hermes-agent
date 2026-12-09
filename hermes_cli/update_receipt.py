@@ -1315,6 +1315,32 @@ def _updater_code_root() -> Optional[Path]:
     return _code_root_for_path(str(Path(__file__).resolve()))
 
 
+def _is_serving_source_of(candidate: Path, checkout_root: Path) -> bool:
+    """True when *candidate* is a published ``serving-source/<commit>`` snapshot of *checkout_root*."""
+    with suppress(Exception):
+        from pm.environments import install_key, install_state_dir, owning_home_root
+
+        resolved = candidate.resolve()
+        if resolved.parent.name != "serving-source":
+            return False
+        expected_key = install_key(checkout_root)
+        if resolved.parent.parent.name != expected_key:
+            return False
+        if resolved.parent == (install_state_dir(checkout_root) / "serving-source").resolve():
+            return True
+        owner = owning_home_root(checkout_root)
+        if owner is not None and resolved.parent == (owner / "installs" / expected_key / "serving-source").resolve():
+            return True
+    return False
+
+
+def _same_checkout_root(candidate: Optional[Path], expected: Optional[Path]) -> bool:
+    """True when *candidate* is *expected* or one of its published serving-source snapshots."""
+    if candidate is None or expected is None:
+        return False
+    return candidate == expected or _is_serving_source_of(candidate, expected)
+
+
 def _gateway_code_root(pid: int, home: Path) -> Optional[Path]:
     """Resolve the checkout served by a verified live gateway when possible."""
     # Older gateways cannot publish a new identity field, but their pid-guarded
@@ -1367,7 +1393,7 @@ def _fleet_row(
     expected_root: Optional[Path] = None, served_profiles: Any = None,
     self_restart_pending: Optional[set] = None,
 ) -> dict[str, Any]:
-    if state == "unknown" and code_root and expected_root and code_root != expected_root:
+    if state == "unknown" and code_root and expected_root and not _same_checkout_root(code_root, expected_root):
         state = EXTERNAL_STATE
     if state == "unknown" and code_sha and expected_sha:
         state = "current" if str(code_sha) == str(expected_sha) else "stale"

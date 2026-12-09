@@ -154,3 +154,19 @@ def test_ancestor_gateway_of_another_checkout_is_never_signalled(tmp_path, monke
     finally:
         real_kill(gateway.pid, signal.SIGKILL)
         gateway.wait()
+
+
+def test_serving_source_snapshot_is_owned_by_its_checkout_not_foreign(tmp_path, monkeypatch):
+    from hermes_cli import update_fleet_scope
+    from pm.environments import install_key
+
+    home = tmp_path / "hermes_home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    mine = _updater_code_root()
+    other = _checkout(tmp_path / "other-checkout")
+
+    own_snapshot = _checkout(home / "installs" / install_key(mine) / "serving-source" / ("a" * 40))
+    other_snapshot = _checkout(home / "installs" / install_key(other) / "serving-source" / ("b" * 40))
+
+    assert update_fleet_scope._foreign_of({own_snapshot.resolve()}) is None
+    assert update_fleet_scope._foreign_of({other_snapshot.resolve()}) == str(other_snapshot.resolve())
