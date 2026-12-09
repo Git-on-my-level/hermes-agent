@@ -5,12 +5,15 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.redact import redact_sensitive_text
 from gateway.systemd_scope import _stop_systemd_unit
 from hermes_constants import hermes_home_key
 from terminal_backends.process_registry_output_log import _exit_path, adoptable_log
+
+if TYPE_CHECKING:
+    from terminal_backends.process_registry import ProcessSession
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
@@ -23,6 +26,8 @@ def _belongs_to_home(entry: dict, home: str, mirrored: bool) -> bool:
 
 
 class ProcessCheckpointMixin:
+    _finished: dict[str, "ProcessSession"]
+
     def _detached_host_fate(self, pid: Optional[int], expected_start: Optional[int]) -> str:
         """Subclass supplies the live PID decision. See ProcessRegistry."""
         raise NotImplementedError
@@ -55,7 +60,7 @@ class ProcessCheckpointMixin:
                         continue
                     # One registry holds every served profile. An unowned session is this
                     # writer's (its spawn); a job adopted for another home keeps that home.
-                    owner = getattr(s, "owner_home", "") or ""
+                    owner = s.owner_home
                     if not owner:
                         s.owner_home = home
                         owner = home

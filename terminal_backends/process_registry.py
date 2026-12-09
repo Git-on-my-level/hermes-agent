@@ -130,8 +130,8 @@ class ProcessSession:
     command: str
     task_id: str = ""                           # Task/sandbox isolation key (CONTAINER key,
                                                 # may be collapsed by _resolve_container_task_id)
-    owner_task_id: str = ""                     # RAW spawning task id ("sa-..."); ownership
-                                                # checks must use this, not task_id
+    owner_task_id: str = ""                     # Raw spawning task ID used for ownership checks
+    owner_home: str = field(default="", kw_only=True)  # Canonical home that owns the checkpoint row
     sandbox_key: str = ""                       # hosted agent whose sandbox it runs in ("" = local activity);
                                                 # only that agent's scope can see it (sandbox_scope)
     session_key: str = ""                       # Gateway session key (reset protection)
