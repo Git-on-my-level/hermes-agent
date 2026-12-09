@@ -182,7 +182,8 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stdout,
         )
         return 0
-    source = Path(__file__).resolve().parents[1]
+    from hermes_cli._startup_fast import project_root_str
+    source = Path(project_root_str())
     try:
         home = home_for_health_invocation(args)
     except _ProfileUnusable as exc:

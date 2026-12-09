@@ -30,7 +30,7 @@ FRESH = NOW - timedelta(days=5)
 
 
 def branch(name, tip=FRESH, sha=None):
-    sha = sha or hashlib.sha1(name.encode()).hexdigest()
+    sha = sha or hashlib.sha1(name.encode(), usedforsecurity=False).hexdigest()
     return mod.Branch(name=name, sha=sha, tip=tip)
 
 

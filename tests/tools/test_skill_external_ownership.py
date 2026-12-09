@@ -15,7 +15,8 @@ def library(tmp_path, monkeypatch):
     root = tmp_path / "skills"
     root.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    import tools.skill_manager_tool  # noqa: F401 - register skill_manage
+    import importlib
+    importlib.import_module("tools.skill_manager_tool")
     monkeypatch.setattr("tools.skills_tool.SKILLS_DIR", root)
     monkeypatch.setattr("agent.skill_utils.get_all_skills_dirs", lambda: [root])
     monkeypatch.setattr(skill_usage, "_prune_builtins_enabled", lambda: True)
