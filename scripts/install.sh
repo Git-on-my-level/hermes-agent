@@ -1265,7 +1265,11 @@ stage_complete() {
         "$INSTALL_DIR/.hermes/bin/hermes" update --set-channel "$CHANNEL" \
             || fail "could not save the $CHANNEL update channel" other
     fi
-    if [ -z "${HERMES_NO_CONVERGE:-}" ] && [ "$GATEWAY_SERVICE" != "decline" ] && [ -z "$INSTALL_COMMIT" ]; then
+    local no_converge=""
+    case "$(printf '%s' "${HERMES_NO_CONVERGE:-}" | tr '[:upper:]' '[:lower:]')" in
+        1|true|yes|on) no_converge=1 ;;
+    esac
+    if [ -z "$no_converge" ] && [ "$GATEWAY_SERVICE" != "decline" ] && [ -z "$INSTALL_COMMIT" ]; then
         local effective_channel="${CHANNEL:-$(chosen_channel)}"
         local origin_url=""
         origin_url="$(git -C "$INSTALL_DIR" remote get-url origin 2>/dev/null || printf '%s' "$REPO_URL")"

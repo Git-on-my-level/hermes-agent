@@ -65,6 +65,7 @@ def read_pin_file(path: Path) -> str:
 
 
 def _converge_env_disabled() -> bool:
+    # health: allow HX002 -- installer-time env opt-out shared across install.sh and gateway install
     return os.environ.get("HERMES_NO_CONVERGE", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
