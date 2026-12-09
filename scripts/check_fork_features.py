@@ -388,6 +388,21 @@ KEEP_LIST: list[tuple[str, str, str]] = [
         "updates.skip_gateway_restart converge default",
     ),
     (
+        "hermes_cli/config_defaults.py",
+        '"converge": True',
+        "updates.converge enabled by default for fork installs",
+    ),
+    (
+        "hermes_cli/gateway.py",
+        "maybe_install_converge_agent",
+        "Linux gateway install wires converge timer",
+    ),
+    (
+        "scripts/install.sh",
+        "converge install",
+        "installer enables auto-converge timer by default",
+    ),
+    (
         "gateway/run_notifications.py",
         "Planned-restart online notice skipped: quiet drain restart",
         "quiet drain skips the gateway-online broadcast",
