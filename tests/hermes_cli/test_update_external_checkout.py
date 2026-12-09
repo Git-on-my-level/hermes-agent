@@ -127,3 +127,32 @@ def test_collect_fleet_versions_classifies_separate_checkout_gateway(tmp_path, m
     assert [row["state"] for row in fleet] == ["external"]
     assert fleet[0]["code_root"] == str(pinned.resolve())
     assert update_receipt.print_fleet_version_matrix(fleet) is False  # matrix does not fail the update
+
+
+def test_serving_source_snapshot_of_same_checkout_is_not_external(tmp_path, monkeypatch):
+    from pm.environments import install_key
+
+    home = tmp_path / "hermes_home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    updated = _checkout(tmp_path, "updated")
+    separate = _checkout(tmp_path, "separate")
+
+    own_snapshot = _checkout(home / "installs" / install_key(updated) / "serving-source", "a" * 40)
+    other_snapshot = _checkout(home / "installs" / install_key(separate) / "serving-source", "b" * 40)
+
+    stale = update_receipt._fleet_row(
+        "default", 1, "old", "1", "new",
+        code_root=own_snapshot.resolve(), expected_root=updated.resolve(),
+    )
+    current = update_receipt._fleet_row(
+        "default", 2, "new", "1", "new",
+        code_root=own_snapshot.resolve(), expected_root=updated.resolve(),
+    )
+    external = update_receipt._fleet_row(
+        "pinned", 3, "old", "1", "new",
+        code_root=other_snapshot.resolve(), expected_root=updated.resolve(),
+    )
+
+    assert stale["state"] == "stale"
+    assert current["state"] == "current"
+    assert external["state"] == "external"

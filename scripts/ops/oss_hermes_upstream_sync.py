@@ -448,6 +448,7 @@ class UpstreamSync:
         self._configure_remotes()
         self.git("config", "user.name", "OSS Hermes Upstream Sync")
         self.git("config", "user.email", "oss-hermes-upstream-sync@localhost")
+        self.git("config", "core.hooksPath", "/dev/null")
         self.git("fetch", "--no-tags", "nous", "+refs/heads/main:refs/remotes/nous/main")
         self.git(
             "fetch", "--no-tags", "fork",
@@ -652,6 +653,7 @@ A retirement must leave no active cherry-pick or sequencer state. Do not prepare
             "-u", "GH_TOKEN", "-u", "GITHUB_TOKEN", "GIT_CONFIG_NOSYSTEM=1",
             f"GIT_CONFIG_GLOBAL={gitconfig}", f"GH_CONFIG_DIR={gh_config}",
             "GIT_SSH_COMMAND=/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes",
+            "LEFTHOOK=0",
             *argv,
         ]
 
