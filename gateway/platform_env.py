@@ -187,7 +187,7 @@ def bundled_sibling(directory: str, stem: str = "gateway_env") -> Any:
     ``register()``) is never imported. None when absent, when *directory* is not a bundled plugin, or
     when the file raises on import (logged once)."""
     from gateway.config import Platform
-    if directory not in Platform._scan_bundled_plugin_platforms()[0]:
+    if directory not in Platform.bundled_plugin_platforms()[0]:
         return None
     from hermes_cli.plugins import get_bundled_plugins_dir
     path = get_bundled_plugins_dir() / "platforms" / directory / f"{stem}.py"

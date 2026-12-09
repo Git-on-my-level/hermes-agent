@@ -218,7 +218,8 @@ def _getenv_str(name: str, default: str = "") -> str:
 
 _bundled_plugin_scan_lock = threading.Lock()
 _Platform__bundled_plugin_names: Optional[set] = None  # cached outside the enum: never a member
-_Platform__bundled_plugin_aliases: Optional[dict] = None  # manifest ``name:`` (lower) -> directory name
+_Platform__bundled_plugin_aliases: Optional[dict] = None
+_Platform__bundled_plugin_dir: Optional[Path] = None  # manifest ``name:`` (lower) -> directory name
 _retired_platform_keys_cache: Optional[dict] = None
 
 
@@ -314,10 +315,13 @@ class Platform(Enum):
 
         Serialize cold readers too: config loads for different profiles can run in workers.
         """
-        global _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases
+        global _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases, _Platform__bundled_plugin_dir
+        from hermes_cli.plugins import get_bundled_plugins_dir
+        current_dir = get_bundled_plugins_dir()
         with _bundled_plugin_scan_lock:
-            if _Platform__bundled_plugin_names is None:
+            if _Platform__bundled_plugin_names is None or _Platform__bundled_plugin_dir != current_dir:
                 _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases = cls._scan_bundled_plugin_platforms()
+                _Platform__bundled_plugin_dir = current_dir
             return _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases
 
     @classmethod

@@ -685,7 +685,8 @@ def test_unbootable_supervised_launch_parks_once_retries_are_spent(
     for _ in range(attempts):
         venv_sync.record_failed_sync(root)
     result = subprocess.run(
-        [worker_command[0], str(entry), "gateway", "run"], cwd=root, capture_output=True, text=True,
+        # Fork serving gateways refuse earlier via serving_generation; exercise unbootable_launch_exit_code with status.
+        [worker_command[0], str(entry), "status"], cwd=root, capture_output=True, text=True,
         env={**os.environ, "HERMES_SUPERVISED_CHILD": supervised}, timeout=60, check=False,
     )
     assert result.returncode == code, result.stderr
