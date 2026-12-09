@@ -548,6 +548,7 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "hermes_cli/serving_generation.py",
         "hermes_cli/serving_recovery.py",
         "hermes_cli/config_effective.py",
+        "hermes_cli/gateway_service_owner.py",
         "gateway/drain_control.py",
         *_UPDATE_PIPELINE,
         *_UPDATE_ENTRY_POINTS,
