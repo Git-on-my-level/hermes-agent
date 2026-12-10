@@ -4,15 +4,30 @@ import json
 import logging
 import os
 import time
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.redact import redact_sensitive_text
 from gateway.systemd_scope import _stop_systemd_unit
+from hermes_constants import hermes_home_key
+from terminal_backends.process_registry_output_log import _exit_path, adoptable_log
+
+if TYPE_CHECKING:
+    from terminal_backends.process_registry import ProcessSession
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
 
+def _belongs_to_home(entry: dict, home: str, mirrored: bool) -> bool:
+    owner_home = entry.get("owner_home")
+    # Legacy rows have no way to identify their writer. Only read them from
+    # the checkpoint's own home, never through a mirror into another home.
+    return owner_home == home if owner_home is not None else not mirrored
+
+
 class ProcessCheckpointMixin:
+    _finished: dict[str, "ProcessSession"]
+
     def _detached_host_fate(self, pid: Optional[int], expected_start: Optional[int]) -> str:
         """Subclass supplies the live PID decision. See ProcessRegistry."""
         raise NotImplementedError
@@ -33,12 +48,19 @@ class ProcessCheckpointMixin:
         # the gateway it killed owns (update_cmd_force_stop): a managed worker's jobs are its owner's.
         owner_pid = os.getppid() if is_worker_process() else os.getpid()  # windows-footgun: ok — getppid exists on Windows
         try:
+            path = _checkpoint_path()
+            home = hermes_home_key(path.parent)
+            shared_path = path.resolve()
             with self._lock:
                 entries = []
                 for s in self._running.values():
                     # A hosted agent's process is not this host's to persist: its record (command,
                     # cwd, owner) stays in memory, whoever triggers the write (scoped or not).
                     if s.exited or s.sandbox_key:
+                        continue
+                    # One registry holds every served profile. Each session records its home
+                    # before registration, so concurrent writers only persist their own jobs.
+                    if s.owner_home != home:
                         continue
                     # Backfill the start time so recovery can detect PID recycling
                     # even for sessions spawned before this field existed.
@@ -52,36 +74,55 @@ class ProcessCheckpointMixin:
                     entry["command"] = redact_sensitive_text(s.command, code_file=True)
                     entry["owner_task_id"] = s.owner_task_id or s.task_id
                     entry["owner_pid"] = owner_pid
+                    entry["owner_home"] = s.owner_home
                     entries.append(entry)
                 if extra_entries:
                     tracked_ids = {item.get("session_id") for item in entries}
                     entries.extend(item for item in extra_entries if item.get("session_id") not in tracked_ids)
-                known = {*self._running, *self._finished}
+                finished = set(self._finished)
+                known = {*self._running, *finished}
             from hermes_cli.active_sessions import _FileLock
             from utils import atomic_json_write
-            path = _checkpoint_path()
-            # Every interpreter of the profile (owner, each managed worker) rewrites this file from
-            # its own table; a worker's output-log handoff is its only path to the next one, so a
-            # writer keeps the handoffs it does not track (read-merge-write under one file lock).
-            with _FileLock(path.with_name(path.name + ".lock")):
-                entries.extend(self._foreign_handoffs(path, known))
+            # Task homes can mirror one checkpoint. Lock the common target and
+            # preserve other homes' records alongside worker output-log handoffs.
+            with _FileLock(shared_path.with_name(shared_path.name + ".lock")):
+                entries.extend(self._retained_checkpoint_entries(
+                    shared_path, known, finished, home, path.is_symlink()))
                 atomic_json_write(path, entries)
         except Exception as e:
             logger.debug("Failed to write checkpoint file: %s", e, exc_info=True)
 
-    def _foreign_handoffs(self, path, known) -> list[dict[str, Any]]:
-        """On-disk worker handoffs this registry never tracked whose log still decides an outcome:
-        the process is alive (same start time) or its recorded exit is waiting to be read."""
-        from pathlib import Path
-        from terminal_backends.process_registry_output_log import _exit_path, adoptable_log
+    def _retained_checkpoint_entries(
+        self, path: Path, known: set[str], finished: set[str], home: str, mirrored: bool,
+    ) -> list[dict[str, Any]]:
+        """Keep other homes' rows and this home's outstanding worker handoffs.
+
+        Multiplexed recovery tracks every served home in one registry. A session id
+        already in memory is not enough to drop another home's row: the writer's
+        copy would replace the real owner. A finished session is gone, so drop it.
+        """
         try:
             on_disk = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             return []
-        return [entry for entry in on_disk if isinstance(entry, dict) and entry.get("session_id") not in known
-                and (log := adoptable_log(entry.get("output_log"))) and Path(log).exists()
-                and (_exit_path(log).exists() or self._detached_host_fate(
-                    entry.get("pid"), entry.get("host_start_time")) == "running")]
+        retained = []
+        for entry in on_disk:
+            if not isinstance(entry, dict):
+                continue
+            sid = entry.get("session_id")
+            own = _belongs_to_home(entry, home, mirrored)
+            if sid in known and (own or sid in finished):
+                continue
+            if not own:
+                retained.append(entry)
+                continue
+            log = adoptable_log(entry.get("output_log"))
+            if log and Path(log).exists() and (
+                _exit_path(log).exists()
+                or self._detached_host_fate(entry.get("pid"), entry.get("host_start_time")) == "running"
+            ):
+                retained.append(entry)
+        return retained
 
     def recover_from_checkpoint(self) -> int:
         """On gateway startup, probe PIDs from the checkpoint file; returns how many
@@ -90,8 +131,6 @@ class ProcessCheckpointMixin:
             ProcessSession, _CHECKPOINT_FIELDS, _checkpoint_path,
             _CHECKPOINT_DEFAULTS, _WATCHER_ROUTE_KEYS,
         )
-        from terminal_backends.process_registry_output_log import adoptable_log
-
         # This host adopts what a crashed predecessor left running, so the jobs it starts must
         # survive its own crash for the next one: they stay out of the owner-death supervisor.
         self._jobs_outlive_host = True
@@ -104,7 +143,13 @@ class ProcessCheckpointMixin:
             return 0
         recovered = 0
         unresolved_scope_entries: list[dict[str, Any]] = []
+        home = hermes_home_key(checkpoint_path.parent)
+        mirrored = checkpoint_path.is_symlink()
         for entry in entries:
+            # Another task's gateway must keep ownership even when both
+            # gateways use the same session key and physical checkpoint.
+            if not _belongs_to_home(entry, home, mirrored):
+                continue
             pid, pid_scope = entry.get("pid"), entry.get("pid_scope", "host")
             if not pid:
                 continue
@@ -154,7 +199,10 @@ class ProcessCheckpointMixin:
             # detached: no Popen handle, but can report status + kill; a worker spawn's output log
             # (and recorded exit) outlives its spawner, so tail it from the start.
             fields["output_log"] = log
-            session = ProcessSession(id=entry["session_id"], detached=True, **fields)
+            session = ProcessSession(
+                id=entry["session_id"], detached=True,
+                owner_home=entry.get("owner_home") or home, **fields,
+            )
             if session.output_log:
                 self._track_started(session, self._log_reader_loop, f"proc-log-reader-{session.id}")
             else:

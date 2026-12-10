@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -14,6 +15,65 @@ from gateway.restart import DEFAULT_GATEWAY_POST_INTERRUPT_GRACE_TIMEOUT, GATEWA
 from gateway.session import build_session_key
 from tests.gateway.restart_test_helpers import make_restart_runner, make_restart_source
 from browser import session_lifecycle as bt_lifecycle
+from terminal_backends import process_registry as process_registry_module
+from tools import process_manage_tool
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("legacy_checkpoint", [False, True])
+def test_shutdown_leaves_sibling_process_alive(tmp_path, monkeypatch, legacy_checkpoint):
+    """Multica task homes mirror the same checkpoint, even across separate gateways."""
+    monkeypatch.setattr("hermes_cli.process_identity._update_supervised_pgids", lambda *_: None)
+    checkpoint = tmp_path / "processes.json"
+    checkpoint.write_text("[]", encoding="utf-8")
+    home_a = tmp_path / "task-a"
+    home_b = tmp_path / "task-b"
+    for home in (home_a, home_b):
+        home.mkdir()
+        (home / checkpoint.name).symlink_to(checkpoint)
+
+    task_a = process_registry_module.ProcessRegistry()
+    task_b = process_registry_module.ProcessRegistry()
+    session_key = "agent:main:local:dm:shared"
+    monkeypatch.setenv("HERMES_HOME", str(home_a))
+    job_a = task_a.spawn_local("exec sleep 60", task_id="task-a", session_key=session_key)
+    try:
+        original_row, = json.loads(checkpoint.read_text(encoding="utf-8"))
+        if legacy_checkpoint:
+            original_row.pop("owner_home", None)
+            checkpoint.write_text(json.dumps([original_row]), encoding="utf-8")
+        else:
+            # A fresh interpreter for A can still recover its own checkpoint.
+            restarted_a = process_registry_module.ProcessRegistry()
+            assert restarted_a.recover_from_checkpoint() == 1
+            assert restarted_a.poll(job_a.id)["status"] == "running"
+        with monkeypatch.context() as sibling:
+            sibling.setenv("HERMES_HOME", str(home_b))
+            sibling.setattr(process_registry_module, "process_registry", task_b)
+            task_b.recover_from_checkpoint()
+            job_b = task_b.spawn_local("exec sleep 60", task_id="task-b", session_key=session_key)
+            try:
+                gateway_run.GatewayRunner._stop_kill_tool_subprocesses("test")
+                results = home_b / "logs" / "process-results"
+                result_b = json.loads((results / f"{job_b.id}.json").read_text(encoding="utf-8"))
+                assert result_b["owner_task_id"] == "task-b"
+                assert result_b["termination_source"] == "gateway_shutdown"
+                assert not (results / f"{job_a.id}.json").exists()
+            finally:
+                task_b.kill_process(job_b.id)
+                job_b._reader_thread.join(timeout=5)
+
+        monkeypatch.setattr(process_registry_module, "process_registry", task_a)
+        monkeypatch.setattr(process_manage_tool, "process_registry", task_a)
+        result_a = json.loads(
+            process_manage_tool._handle_process({"action": "poll", "session_id": job_a.id}, task_id="task-a")
+        )
+        assert result_a["status"] == "running"
+        assert not (home_a / "logs" / "process-results" / f"{job_a.id}.json").exists()
+        assert json.loads(checkpoint.read_text(encoding="utf-8")) == [original_row]
+    finally:
+        task_a.kill_process(job_a.id)
+        job_a._reader_thread.join(timeout=5)
 
 
 @pytest.mark.asyncio
