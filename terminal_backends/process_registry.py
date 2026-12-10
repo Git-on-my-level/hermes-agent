@@ -26,8 +26,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from hermes_cli.config import get_hermes_home
+from hermes_constants import hermes_home_key
 from agent.redaction.exact_stream import ExactValueStreamScrubber
-
 from gateway.systemd_scope import (
     _IS_LINUX, _build_systemd_scope_argv, _is_supervised_gateway_process, _stop_systemd_unit,
     _systemd_run_user_scope_available, systemd_user_bus_env)
@@ -130,8 +130,8 @@ class ProcessSession:
     command: str
     task_id: str = ""                           # Task/sandbox isolation key (CONTAINER key,
                                                 # may be collapsed by _resolve_container_task_id)
-    owner_task_id: str = ""                     # RAW spawning task id ("sa-..."); ownership
-                                                # checks must use this, not task_id
+    owner_task_id: str = ""                     # Raw spawning task ID used for ownership checks
+    owner_home: str = field(default_factory=lambda: hermes_home_key(_checkpoint_path().parent), kw_only=True)
     sandbox_key: str = ""                       # hosted agent whose sandbox it runs in ("" = local activity);
                                                 # only that agent's scope can see it (sandbox_scope)
     session_key: str = ""                       # Gateway session key (reset protection)
