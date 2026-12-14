@@ -7,6 +7,7 @@ Hermes' own bootstraps, which run an entry point in-process and are mapped back 
 
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Sequence
 from functools import lru_cache
@@ -84,7 +85,7 @@ _BOOTSTRAPS = (
     ("snapshot", re.compile(
         r"import (?:sys, os|os, sys), runpy;?\s+from importlib\.machinery import PathFinder\s+"
         r"snapshot = .*?\bsys\.meta_path\.insert\(0, ServingSourceFinder\)\s+"
-        r".*?\blease_directory\(Path\(snapshot\)\)\s+sys\.argv\s*=\s*\[(?P<argv>.*?)\];?\s+"
+        r".*?\blease_directory\(Path\(snapshot\)\)\s+sys\.argv\s*=\s*(?P<argv>\[.*?\]);?\s+"
         rf"runpy\.run_module\(\s*{_Q}(?P<target>hermes_cli\.main|gateway\.run){_Q}\s*,"
         rf"\s*run_name\s*=\s*{_MAIN}(?:\s*,\s*alter_sys\s*=\s*True)?\s*\)",
         re.DOTALL)),
@@ -149,7 +150,15 @@ def _bootstrap_entry(source: str, argv: list[str]) -> list[str] | None:
         kind, target = "entry", launcher["target"]
     if kind == "entry":  # the launcher script's own ``--run-module <module>`` switch
         return ["-m", argv[1], *argv[2:]] if argv[:1] == ["--run-module"] and len(argv) > 1 else ["-m", target, *argv]
-    if assigned := (match if kind == "snapshot" else _ASSIGNED_ARGV.search(source)):
+    if kind == "snapshot":
+        try:
+            assigned = ast.literal_eval(match["argv"])
+        except (SyntaxError, ValueError):
+            return None
+        if isinstance(assigned, list) and all(isinstance(arg, str) for arg in assigned):
+            return ["-m", target, *assigned[1:]]
+        return None
+    if assigned := _ASSIGNED_ARGV.search(source):
         argv = [item.strip().strip("'\"") for item in assigned["argv"].split(",")][1:]
     return [target, *argv] if kind == "path" else ["-m", target, *argv]
 

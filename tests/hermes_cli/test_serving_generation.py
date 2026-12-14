@@ -362,7 +362,9 @@ def test_serving_command_matches_gateway_process_identity(
     tmp_path, monkeypatch, argv_template, expected_profile, legacy,
 ):
     """Completed serving-snapshot commands must match upstream gateway cmdline identity so `gateway stop` sees them."""
-    root, _generation = installed(tmp_path, monkeypatch)
+    from gateway.status_inline_source import inline_bootstrap_argv
+
+    root, _generation = installed(tmp_path / "checkout],archive", monkeypatch)
     assert sg.record_completed_generation(root, {'commit': 'abc123', 'dirty': False})
     argv = [part.format(root=root) for part in argv_template]
     cmd = sg.serving_command(root, argv)
@@ -373,11 +375,12 @@ def test_serving_command_matches_gateway_process_identity(
         cmd[-1] = (cmd[-1].replace("import os, sys, runpy;", "import sys, os, runpy", 1)
                    .replace(";\nrunpy.run_module(", "\nrunpy.run_module(")
                    .replace(", alter_sys=True)", ")"))
+    module = "gateway.run" if argv_template[0].startswith("{root}") else "hermes_cli.main"
+    assert inline_bootstrap_argv(cmd) == [cmd[0], "-m", module, *argv[1:]]
+
     cmdline = ' '.join(cmd)
     assert looks_like_gateway_runtime_command_line(cmdline) is True
     assert profile_flag_value(cmdline) == expected_profile
-
-
 
     carrier = 'python -I -c ' + repr(cmd[-1])
     assert looks_like_gateway_runtime_command_line(carrier) is False

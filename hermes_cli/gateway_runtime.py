@@ -324,7 +324,7 @@ def _missing_owner_verdict(home: Path, *, missing_target: bool = False) -> Gatew
     if state == "starting" and missing_target:
         from gateway.status import get_runtime_status_running_pid, read_runtime_status
         record = read_runtime_status(home / "gateway_state.json")
-        if (record and record.get("gateway_state") == "running"
+        if (record and record.get("gateway_state") in {"running", "degraded"}
                 and get_runtime_status_running_pid(record, expected_home=home) is not None):
             return GatewayDiscovery("inaccessible", reason_code="control_socket_missing",
                                     detail="The running gateway lost its control socket. Run hermes gateway stop.")
