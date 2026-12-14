@@ -79,6 +79,15 @@ _Q = r"""['"]?"""
 _MAIN = rf"{_Q}__main__{_Q}"
 _RUN_MODULE = rf"runpy\.run_module\(\s*{_Q}(?P<target>[\w.]+){_Q}\s*,\s*run_name\s*=\s*{_MAIN}\s*,\s*alter_sys\s*=\s*True\s*\)"
 _BOOTSTRAPS = (
+    # hermes_cli.serving_generation.serving_command, including snapshots predating the
+    # semicolons and alter_sys=True. Process readers may flatten the newlines into spaces.
+    ("snapshot", re.compile(
+        r"import (?:sys, os|os, sys), runpy;?\s+from importlib\.machinery import PathFinder\s+"
+        r"snapshot = .*?\bsys\.meta_path\.insert\(0, ServingSourceFinder\)\s+"
+        r".*?\blease_directory\(Path\(snapshot\)\)\s+sys\.argv\s*=\s*\[(?P<argv>.*?)\];?\s+"
+        rf"runpy\.run_module\(\s*{_Q}(?P<target>hermes_cli\.main|gateway\.run){_Q}\s*,"
+        rf"\s*run_name\s*=\s*{_MAIN}(?:\s*,\s*alter_sys\s*=\s*True)?\s*\)",
+        re.DOTALL)),
     # hermes_cli._launchers.runtime_command (store launcher, the Windows updater's relaunch)
     ("module", re.compile(rf"import os, sys, runpy;.*\b{_RUN_MODULE}", re.DOTALL)),
     # hermes_cli.venv_sync.relaunch_command: argv is assigned inside the source
@@ -101,7 +110,7 @@ _BOOTSTRAPS = (
     # hermes_cli._launchers._write_cmd_launcher: the launcher script, base64-encoded
     ("base64", re.compile(rf"import base64; exec\(base64\.b64decode\({_Q}(?P<target>[A-Za-z0-9+/=]+){_Q}\)\)")),
 )
-_ASSIGNED_ARGV = re.compile(r"\bsys\.argv\s*=\s*\[(.*?)\]\s*;")
+_ASSIGNED_ARGV = re.compile(r"\bsys\.argv\s*=\s*\[(?P<argv>.*?)\]\s*;")
 _EXEC_LAUNCHER = re.compile(
     # no ``\b`` before ``from``/``sys``: an escaped newline normalizes to ``/n`` and abuts them
     r"import os, re, sys\W.*?from\s+(?P<target>[\w.]+)\s+import\s+(?P<func>\w+)\b.*sys\.exit\(\s*(?P=func)\(\)\s*\)", re.DOTALL)
@@ -126,7 +135,7 @@ def _bootstrap_entry(source: str, argv: list[str]) -> list[str] | None:
         # The launcher source is a string literal here, and readers normalize its escapes (``\\n`` ->
         # ``/n``), so it is matched in place by the launcher row's anchors, never decoded.
         if assigned := _ASSIGNED_ARGV.search(source):
-            argv = [item.strip().strip("'\"") for item in assigned.group(1).split(",")][1:]
+            argv = [item.strip().strip("'\"") for item in assigned["argv"].split(",")][1:]
         if wrapped := _EXEC_BASE64.search(target):  # the .cmd launcher: its script, base64-encoded
             import base64
             import binascii
@@ -140,8 +149,8 @@ def _bootstrap_entry(source: str, argv: list[str]) -> list[str] | None:
         kind, target = "entry", launcher["target"]
     if kind == "entry":  # the launcher script's own ``--run-module <module>`` switch
         return ["-m", argv[1], *argv[2:]] if argv[:1] == ["--run-module"] and len(argv) > 1 else ["-m", target, *argv]
-    if assigned := _ASSIGNED_ARGV.search(source):
-        argv = [item.strip().strip("'\"") for item in assigned.group(1).split(",")][1:]
+    if assigned := (match if kind == "snapshot" else _ASSIGNED_ARGV.search(source)):
+        argv = [item.strip().strip("'\"") for item in assigned["argv"].split(",")][1:]
     return [target, *argv] if kind == "path" else ["-m", target, *argv]
 
 

@@ -15,6 +15,10 @@ from typing import Literal
 import time
 
 
+class MissingSocketTarget(FileNotFoundError):
+    """A private, profile-specific socket pointer exists but its target is gone."""
+
+
 class DiscoveryError(ValueError):
     def __init__(self, reason: str, detail: str | None = None, fix: str | None = None):
         # The stable code callers match on stays in ``reason``; ``detail`` is what the user reads,
@@ -183,8 +187,11 @@ def _pointer_socket_path(home: Path) -> Path:
     # process-local temporary-root preference.
     if target.name != "control.sock" or target.parent.name != f"hermes-gw-{_home_hash(home)}":
         raise DiscoveryError("invalid_control_pointer")
-    _private_node(target.parent, kind="directory")
-    _private_node(target, kind="socket")
+    try:
+        _private_node(target.parent, kind="directory")
+        _private_node(target, kind="socket")
+    except FileNotFoundError as exc:
+        raise MissingSocketTarget(*exc.args) from exc
     return target
 
 
