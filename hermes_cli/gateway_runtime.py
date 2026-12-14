@@ -315,12 +315,19 @@ def _refused(home: Path, *, windows: bool = _NATIVE_WINDOWS) -> GatewayDiscovery
     return GatewayDiscovery("inaccessible", reason_code="authorization")
 
 
-def _missing_owner_verdict(home: Path) -> GatewayDiscovery:
+def _missing_owner_verdict(home: Path, *, missing_target: bool = False) -> GatewayDiscovery:
     """Discovery's verdict when no control socket answers for *home*: its lock state, plus the
     repair for a lock another user left behind. The control socket's ``resolve-profile`` verb
     answers an unserved secondary with this same verdict."""
     from hermes_cli.gateway_runtime_discovery import missing_owner_state
     state = missing_owner_state(home)
+    if state == "starting" and missing_target:
+        from gateway.status import get_runtime_status_running_pid, read_runtime_status
+        record = read_runtime_status(home / "gateway_state.json")
+        if (record and record.get("gateway_state") == "running"
+                and get_runtime_status_running_pid(record, expected_home=home) is not None):
+            return GatewayDiscovery("inaccessible", reason_code="control_socket_missing",
+                                    detail="The running gateway lost its control socket. Run hermes gateway stop.")
     if state == "inaccessible" and os.name != "nt":
         from gateway.runtime_ownership import unreadable_lock_recovery
         if detail := unreadable_lock_recovery(home / "gateway.lock"):
@@ -334,18 +341,18 @@ def discover_gateway_endpoint(profile_home: str | Path, *, timeout: float = 2.0)
     A named profile served by the default multiplexer resolves to the multiplexer's endpoint
     with ``profile_id`` = the profile's own home, so clients attach to it with that identity.
     """
-    from hermes_cli.gateway_runtime_discovery import DiscoveryError, query_identify
+    from hermes_cli.gateway_runtime_discovery import DiscoveryError, MissingSocketTarget, query_identify
 
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be finite and positive")
     home = _overlay_owner_home(Path(_canonical_home(profile_home)))
     try:
         return _endpoint(query_identify(home, timeout=timeout), home)
-    except (FileNotFoundError, ConnectionRefusedError):
+    except (FileNotFoundError, ConnectionRefusedError) as exc:
         served = _served_by_multiplexer(home, timeout=timeout)
         if served is not None:
             return served
-        return _missing_owner_verdict(home)
+        return _missing_owner_verdict(home, missing_target=isinstance(exc, MissingSocketTarget))
     except TimeoutError:
         return GatewayDiscovery("inaccessible", reason_code="control_timeout")
     except DiscoveryError as exc:
@@ -485,7 +492,8 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
     attached to (``inaccessible``/``profile_runs_elsewhere``, the profile and plugin in ``detail``).
 
     A successful service command or Popen is not session readiness. After an
-    owner/start request is observed this invocation never launches another.
+    start request of its own this invocation waits for that owner. An observed
+    reservation can disappear before this invocation makes a start request.
     ``idle_exit``: an unmanaged daemon this call starts ends itself once idle (client entrypoints:
     chat, TUI, cron/kanban/ACP clients). A gateway that is ending that way reports ``draining``
     (``idle_exit``); this call waits for it to go and starts the replacement transparently.
@@ -555,10 +563,10 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
                 return GatewayDiscovery("inaccessible", reason_code="runtime_exited",
                                         detail=startup_failure_report(child_home, child_offset, status, child.pid))
             if observed.state == "starting" and not retiring:
-                requested = True
                 waiting[home] = None
             if observed.state == "absent":
                 retiring = False
+                waiting.pop(home, None)
             reserved = _starting_multiplexer_root(home) if observed.state == "absent" and not requested else None
             # Every pass, not only before joining: a root reserves before it publishes a standalone
             # refusal, and its CPU (now sampled) must not stretch a doomed wait.
@@ -567,9 +575,8 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
             # A default multiplexer that is still starting will serve this named profile; never
             # spawn a competing per-profile daemon while its reservation is pending.
             if reserved is not None:
-                requested = True
                 waiting[reserved] = None
-            if observed.state == "absent" and not requested:
+            elif observed.state == "absent" and not requested:
                 # A named profile the default multiplexer serves has no daemon of its own: start
                 # (or await) the MULTIPLEXER. A per-profile spawn here would become a second owner
                 # that blocks the multiplexer's next all-or-nothing reserve.

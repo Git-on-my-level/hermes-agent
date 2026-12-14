@@ -349,6 +349,7 @@ raise SystemExit(0)
     assert sg.read_generation(root) is None
 
 
+@pytest.mark.parametrize("legacy", [False, True], ids=["current", "legacy"])
 @pytest.mark.parametrize(
     ('argv_template', 'expected_profile'),
     [
@@ -357,7 +358,9 @@ raise SystemExit(0)
         (['{root}/gateway/run.py', '--quiet'], None),
     ],
 )
-def test_serving_command_matches_gateway_process_identity(tmp_path, monkeypatch, argv_template, expected_profile):
+def test_serving_command_matches_gateway_process_identity(
+    tmp_path, monkeypatch, argv_template, expected_profile, legacy,
+):
     """Completed serving-snapshot commands must match upstream gateway cmdline identity so `gateway stop` sees them."""
     root, _generation = installed(tmp_path, monkeypatch)
     assert sg.record_completed_generation(root, {'commit': 'abc123', 'dirty': False})
@@ -366,7 +369,15 @@ def test_serving_command_matches_gateway_process_identity(tmp_path, monkeypatch,
     assert cmd is not None
     from gateway.status import looks_like_gateway_runtime_command_line, profile_flag_value
 
+    if legacy:
+        cmd[-1] = (cmd[-1].replace("import os, sys, runpy;", "import sys, os, runpy", 1)
+                   .replace(";\nrunpy.run_module(", "\nrunpy.run_module(")
+                   .replace(", alter_sys=True)", ")"))
     cmdline = ' '.join(cmd)
     assert looks_like_gateway_runtime_command_line(cmdline) is True
     assert profile_flag_value(cmdline) == expected_profile
 
+
+
+    carrier = 'python -I -c ' + repr(cmd[-1])
+    assert looks_like_gateway_runtime_command_line(carrier) is False

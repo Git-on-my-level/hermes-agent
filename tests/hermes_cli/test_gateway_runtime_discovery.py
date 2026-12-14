@@ -335,3 +335,30 @@ def test_upgraded_same_owner_0644_lock_is_narrowed_not_inaccessible(tmp_path):
     os.link(lock, tmp_path / 'alias')
     assert missing_owner_state(home) == 'inaccessible'
     assert stat.S_IMODE(lock.stat().st_mode) == 0o644
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_unlinked_fallback_socket_of_running_owner_fails_fast(tmp_path, monkeypatch):
+    import fcntl
+    from gateway import status
+    from hermes_cli import gateway_runtime as runtime
+
+    home = tmp_path.resolve()
+    target = home / "deleted-task-temp" / f"hermes-gw-{_home_hash(home)}" / "control.sock"
+    pointer = home / "gateway.sock.path"
+    pointer.write_text(str(target), encoding="utf-8")
+    pointer.chmod(0o600)
+    status_file = home / "gateway_state.json"
+    monkeypatch.setattr(status, "get_runtime_status_running_pid", lambda record, **kwargs: 123)
+
+    lock_path = home / "gateway.lock"
+    lock_path.touch(mode=0o600)
+    with lock_path.open("r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        status_file.write_text('{"gateway_state": "starting"}', encoding="utf-8")
+        assert runtime.discover_gateway_endpoint(home).state == "starting"
+        status_file.write_text('{"gateway_state": "running"}', encoding="utf-8")
+        result = runtime.ensure_gateway_runtime(home, timeout=0.5)
+        assert (result.state, result.reason_code) == ("inaccessible", "control_socket_missing")
+
+    assert runtime.discover_gateway_endpoint(home).state == "absent"
