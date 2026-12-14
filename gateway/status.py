@@ -555,12 +555,12 @@ def _gateway_command_subcommand(command: str | None) -> str | None:
     # the inline source will spawn later, not to this process (#107002). Case-preserving tokens:
     # the operand-taking ``-X``/``-W``/``-Q`` must not be conflated with ``-q``/``-b``.
     if command_line_runs_inline_source(cased_tokens):
-        # …unless the source is a Hermes bootstrap running the entry point in THIS process (store
-        # launcher, launcher script, venv_sync re-entry): then its argv is this process's (#124318).
-        cased_tokens = inline_bootstrap_argv(cased_tokens)
-        if cased_tokens is None:
+        # A Hermes bootstrap runs the entry point here (#124318). Try the original Python
+        # literals before falling back to the normalized launcher forms.
+        bootstrapped = inline_bootstrap_argv(raw_tokens) or inline_bootstrap_argv(cased_tokens)
+        if bootstrapped is None:
             return None
-        tokens = [t.lower() for t in cased_tokens]
+        tokens = [t.strip("\"'").replace("\\", "/").lower() for t in bootstrapped]
         basenames = [t.rsplit("/", 1)[-1] for t in tokens]
     # The launchd job's osascript wrapper (gateway_launchd.launchd_program_arguments) carries the gateway argv
     # inside one JXA script string; the gateway itself is its child and is matched on its own command line.
