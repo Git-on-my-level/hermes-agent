@@ -160,6 +160,8 @@ def resolve_private_socket_path(home: Path) -> Path:
             # Only the fully validated private pointer may replace that path.
             try:
                 return _pointer_socket_path(home)
+            except MissingSocketTarget:
+                raise
             except (OSError, ValueError):
                 raise exc from None
         return direct

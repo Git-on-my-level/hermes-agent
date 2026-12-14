@@ -130,3 +130,22 @@ def test_unprivate_direct_socket_does_not_bypass_pointer_checks(short_root, untr
         with pytest.raises(DiscoveryError, match="unsafe_control_permissions"):
             resolve_private_socket_path(home)
         assert resolve_client_socket_path(home) == home / "gateway.sock"
+
+
+def test_missing_private_target_surfaces_past_unprivate_direct_socket(short_root):
+    from gateway.control_socket import _home_hash
+    from hermes_cli.gateway_runtime_discovery import MissingSocketTarget
+
+    home = short_root / "home"
+    home.mkdir(mode=0o700)
+    directory = short_root / f"hermes-gw-{_home_hash(home)}"
+    directory.mkdir(mode=0o700)
+    pointer = home / "gateway.sock.path"
+    pointer.write_text(str(directory / "control.sock"), encoding="utf-8")
+    pointer.chmod(0o600)
+    direct_path = home / "gateway.sock"
+    with socket.socket(socket.AF_UNIX) as direct:
+        direct.bind(str(direct_path))
+        direct_path.chmod(0o755)
+        with pytest.raises(MissingSocketTarget):
+            resolve_private_socket_path(home)

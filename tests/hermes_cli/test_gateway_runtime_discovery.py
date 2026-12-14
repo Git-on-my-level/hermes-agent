@@ -338,7 +338,8 @@ def test_upgraded_same_owner_0644_lock_is_narrowed_not_inaccessible(tmp_path):
 
 
 @pytest.mark.platforms("linux", "macos")
-def test_unlinked_fallback_socket_of_running_owner_fails_fast(tmp_path, monkeypatch):
+@pytest.mark.parametrize("gateway_state", ["running", "degraded"])
+def test_unlinked_fallback_socket_of_live_owner_fails_fast(tmp_path, monkeypatch, gateway_state):
     import fcntl
     from gateway import status
     from hermes_cli import gateway_runtime as runtime
@@ -355,9 +356,10 @@ def test_unlinked_fallback_socket_of_running_owner_fails_fast(tmp_path, monkeypa
     lock_path.touch(mode=0o600)
     with lock_path.open("r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        status_file.write_text('{"gateway_state": "starting"}', encoding="utf-8")
-        assert runtime.discover_gateway_endpoint(home).state == "starting"
-        status_file.write_text('{"gateway_state": "running"}', encoding="utf-8")
+        for transitional_state in ("starting", "draining", "stopping", "stopped"):
+            status_file.write_text(json.dumps({"gateway_state": transitional_state}), encoding="utf-8")
+            assert runtime.discover_gateway_endpoint(home).state == "starting"
+        status_file.write_text(json.dumps({"gateway_state": gateway_state}), encoding="utf-8")
         result = runtime.ensure_gateway_runtime(home, timeout=0.5)
         assert (result.state, result.reason_code) == ("inaccessible", "control_socket_missing")
 
