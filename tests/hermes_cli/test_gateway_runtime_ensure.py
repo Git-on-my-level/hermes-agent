@@ -29,6 +29,10 @@ def test_unmanaged_runtime_drops_session_config_bypass_flags(tmp_path, monkeypat
     from hermes_cli import gateway_windows
 
     flags = ('HERMES_SAFE_MODE', 'HERMES_IGNORE_USER_CONFIG')
+    temp_keys = ("TMPDIR", "TEMP", "TMP")
+    for key in temp_keys:
+        monkeypatch.setenv(key, str(tmp_path / "task-temp"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "runtime"))
     for key in flags:
         monkeypatch.setenv(key, '1')
     monkeypatch.setenv('RUNTIME_TEST_SENTINEL', 'retained')
@@ -40,10 +44,33 @@ def test_unmanaged_runtime_drops_session_config_bypass_flags(tmp_path, monkeypat
         captured.update(kwargs)
         return child
     monkeypatch.setattr(start.subprocess, 'Popen', spawn)
+    monkeypatch.setattr(start, 'start_gateway_job', lambda *a, **k: None)
     assert start.spawn_unmanaged_gateway(tmp_path, deadline=time.monotonic() + 5) is child
-    assert all(key not in captured['env'] for key in flags)
+    assert all(key not in captured['env'] for key in (*flags, *temp_keys))
+    assert captured['env']['XDG_RUNTIME_DIR'] == os.environ['XDG_RUNTIME_DIR']
+    assert all(os.environ[key] == str(tmp_path / 'task-temp') for key in temp_keys)
     assert captured['env']['RUNTIME_TEST_SENTINEL'] == 'retained'
     assert all(os.environ[key] == '1' for key in flags)
+
+
+def test_ensure_starts_after_another_owner_releases_its_reservation(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
+    from hermes_cli import gateway_runtime_start as start
+
+    states = iter(["starting", "absent", "absent", "ready"])
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint",
+                        lambda *a, **k: runtime.GatewayDiscovery(next(states, "absent")))
+    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
+    launches = []
+
+    def spawn(home, **kwargs):
+        launches.append(home)
+        return SimpleNamespace(poll=lambda: None)
+
+    monkeypatch.setattr(start, "spawn_unmanaged_gateway", spawn)
+    assert runtime.ensure_gateway_runtime(tmp_path, timeout=0.5).state == "ready"
+    assert launches == [tmp_path.resolve()]
 
 
 @pytest.mark.platforms("linux")
