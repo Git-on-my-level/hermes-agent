@@ -2,7 +2,7 @@
 
 import os
 from pathlib import Path
-from hermes_constants import mkdir_under_hermes_home
+from hermes_constants import get_process_hermes_home, hermes_home_key, mkdir_under_hermes_home
 
 
 class HomeInitializationError(RuntimeError):
@@ -100,3 +100,24 @@ def config_load_issue(exc: Exception):
             "Check the reported path, link target, mount and permissions; keep config.yaml unchanged.",
         )
     return ConfigIssue("error", "Could not load config.yaml", "Run 'hermes setup' to create a valid config")
+
+
+def _active_home_is_process_home() -> bool:
+    """Whether a non-explicit (active-home) config read may write into that home.
+
+    False while the active home is another account's: a context-local override
+    (``set_hermes_home_override``) can point it away from the process home —
+    ``generate_systemd_unit(system=True)`` reads the service user's home that way — and a
+    gateway service verb can adopt a foreign unit's home into ``HERMES_HOME``
+    (``_sync_hermes_home_from_systemd_unit``), which ``settings_read_only`` then reports.
+    Either way the read stays read-only (see ``_load_config_impl`` in ``hermes_cli.config``).
+    """
+    import sys
+
+    if hermes_home_key() != hermes_home_key(get_process_hermes_home()):
+        return False
+    # Consulted through sys.modules: hermes_cli.gateway_service_writes must not be imported
+    # from the config boot path — when it is not loaded, no service verb has run, so no
+    # adopted foreign home exists.
+    writes = sys.modules.get("hermes_cli.gateway_service_writes")
+    return writes is None or not writes.settings_read_only()
