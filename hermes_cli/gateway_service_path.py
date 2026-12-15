@@ -48,10 +48,30 @@ def _service_path_extra_dirs(home: Path | None = None) -> list[str]:
     hand-edit plists. Entries are kept verbatim (tilde expanded against *home*, relative
     anchored to the service working dir, ``..`` filesystem-resolved) even when they don't
     exist yet: the operator knows the host. Malformed values fail open as no extra dirs.
-    Spellings are preserved so regeneration reads back and deduplicates the same string."""
+    Spellings are preserved so regeneration reads back and deduplicates the same string.
+
+    A non-file config backend selected while the active home is another account's (the
+    TARGET user's under ``generate_systemd_unit``'s override, or an adopted service home)
+    reads config.yaml from disk instead: that backend would fetch the home's config with the
+    home's own credentials — locking or refreshing them there as the invoking account
+    (``local_file_layer``'s documented purpose). The file backend reads the same bytes either
+    way, so the read stays on ``load_config_readonly`` there."""
     try:
         from hermes_cli.config import load_config_readonly
-        gateway_cfg = (load_config_readonly() or {}).get("gateway", {}) or {}
+        from hermes_cli.config_backend import BACKEND_ENV
+        kind = os.environ.get(BACKEND_ENV, "").strip().lower()
+        if kind and kind != "file":
+            from hermes_cli.config_home import _active_home_is_process_home
+            foreign_home = not _active_home_is_process_home()
+        else:
+            foreign_home = False
+        if foreign_home:
+            from hermes_cli.config import get_config_path
+            from hermes_cli.config_backend import local_file_layer
+            backend, base = local_file_layer(get_config_path())
+            gateway_cfg = (backend.read_user_doc(base) or {}).get("gateway", {}) or {}
+        else:
+            gateway_cfg = (load_config_readonly() or {}).get("gateway", {}) or {}
         raw = gateway_cfg.get("service_path_extra", [])
     except Exception:
         return []

@@ -51,9 +51,17 @@ def _record_parsed_user_raw(config_path: Path, path_key: str, user_sig: tuple[An
     _config._raw_config_cache_store(path_key, user_sig, copy.deepcopy(raw))
     _LAST_GOOD_USER_RAW[path_key] = copy.deepcopy(raw)
     # Same copy load_config keeps: a fresh process recovers from it (see _recover_user_raw).
-    # Only for the ACTIVE home — a read of another profile's file (doctor, TUI cwd lookup)
-    # must not create backups/ inside that profile.
-    write_backup = (config_path == _config.get_config_path()) if allow_backup is None else allow_backup
+    # Only for the ACTIVE home AND only when that home is this process's own — a read of
+    # another profile's file (doctor, TUI cwd lookup) must not create backups/ inside that
+    # profile, and an adopted foreign service home or a context-local override (another
+    # account's home) must not get backups/ the invoking account would own
+    # (hermes_cli.config_home._active_home_is_process_home).
+    if allow_backup is None:
+        from hermes_cli.config_home import _active_home_is_process_home
+        write_backup = (config_path == _config.get_config_path()
+                        and _active_home_is_process_home())
+    else:
+        write_backup = allow_backup
     if write_backup:
         from hermes_cli.config_backups import backup_config
         backup_config(config_path, "good")

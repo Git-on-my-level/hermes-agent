@@ -1607,8 +1607,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             pending_fallback_notice, primary_route = (None, None) if turn_selects_route(self) else fallback_for_route(
                 pending_fallback, (resolved_model, resolved_route), model, runtime_kwargs)
             state = runner._peek_session_state(ctx.session_key) if ctx.session_key else None
-            if state and state.conversation.route_policy_notice:
-                policy_notice = state.conversation.route_policy_notice
+            # getattr: a hand-built state (tests, restored rows) may predate the field; a missing
+            # notice must never abort resolution — the turn would be stamped FAILED for it.
+            if state and (policy_notice := getattr(state.conversation, "route_policy_notice", None)):
                 state.conversation.route_policy_notice = None
                 pending_fallback_notice = ([pending_fallback_notice, policy_notice]
                                            if pending_fallback_notice else policy_notice)

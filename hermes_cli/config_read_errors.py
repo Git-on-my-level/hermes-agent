@@ -88,9 +88,18 @@ def _warn_config_parse_failure(
     if key in _CONFIG_PARSE_WARNED:
         return
     _CONFIG_PARSE_WARNED.add(key)
+    from hermes_cli.config import get_config_path
     from hermes_cli.config_backups import backup_config
-    # A read error leaves an intact file behind: no "corrupt" copy of a good file.
-    backup_path = None if isinstance(exc, OSError) else backup_config(config_path, "corrupt")
+    # A read error leaves an intact file behind: no "corrupt" copy of a good file. Nor is one
+    # saved when the ACTIVE home is another account's (an adopted service home or a
+    # context-local override): backups/config there would be created and owned by the
+    # invoking account (hermes_cli.config_home._active_home_is_process_home). A path the
+    # caller named explicitly keeps its copy — a write's round-trip recovers from it.
+    from hermes_cli.config_home import _active_home_is_process_home
+    foreign_active = config_path == get_config_path() and not _active_home_is_process_home()
+    backup_path = (
+        None if isinstance(exc, OSError) or foreign_active
+        else backup_config(config_path, "corrupt"))
     msg = format_config_parse_failure(config_path, exc, fallback=fallback)
     if backup_path is not None:
         msg += f" A copy of the broken file was saved to {backup_path}."
