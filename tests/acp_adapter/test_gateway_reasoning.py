@@ -126,7 +126,7 @@ async def test_an_attach_asks_for_live_reasoning_before_it_replies_and_never_fai
         agent._gateway, agent._snapshots["logical"], held = None, {}, "logical"
 
         @asynccontextmanager
-        async def connect_gateway():
+        async def connect_gateway(*, sessions_only=False):
             yield owner
 
         monkeypatch.setattr("acp_adapter.gateway_server.connect_gateway", connect_gateway)

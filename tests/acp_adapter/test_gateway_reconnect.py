@@ -185,7 +185,7 @@ async def test_reconcile_original_turn_without_resending(monkeypatch, die, recei
     order = iter(owners)
 
     @asynccontextmanager
-    async def connect_gateway():
+    async def connect_gateway(*, sessions_only=False):
         async with connect(next(order).url) as ws:
             async with GatewayClient(ws) as client:
                 yield client
@@ -315,3 +315,26 @@ async def test_a_recovered_snapshot_repaints_the_sessions_edit_mode(path):
     finally:
         for task in agent._background:
             task.cancel()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller", ["acp", "default", "explicit"])
+async def test_sessions_only_local_start(monkeypatch, caller):
+    from hermes_cli import gateway_runtime
+
+    starts = []
+
+    def ensure(home, *, idle_exit=False, sessions_only=False):
+        starts.append((idle_exit, sessions_only))
+        return gateway_runtime.GatewayDiscovery("starting", reason_code="deadline")
+
+    monkeypatch.delenv("HERMES_TUI_GATEWAY_URL", raising=False)
+    monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime", ensure)
+    with pytest.raises(gateway_client.GatewayUnavailableError, match="deadline"):
+        if caller == "acp":
+            await GatewayACPAgent()._client()
+        else:
+            options = {"sessions_only": True} if caller == "explicit" else {}
+            async with gateway_client.connect_gateway(**options):
+                pytest.fail("a pending gateway cannot accept a connection")
+    assert starts == [(True, caller != "default")]

@@ -19,7 +19,7 @@ async def test_profile_mismatch_refuses_before_creation(daemon, tmp_path, monkey
     agent = HermesACPAgent()
     agent._home = tmp_path / "foreign-profile"
     # A real authenticated connection to the wrong profile, not a fake descriptor.
-    monkeypatch.setattr(server, "connect_gateway", lambda: viewer(daemon))
+    monkeypatch.setattr(server, "connect_gateway", lambda *, sessions_only=False: viewer(daemon))
     with pytest.raises(GatewayClientError, match="profile_mismatch"):
         await agent.new_session(cwd=str(tmp_path))
     assert agent._gateway is None
