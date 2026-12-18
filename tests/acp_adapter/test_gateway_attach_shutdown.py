@@ -14,7 +14,7 @@ async def test_aclose_stops_a_paused_post_attach_notice_before_it_reconnects(mon
     monkeypatch.setattr(meta, 'provenance_meta', lambda *args: None)
     connects = []
 
-    def connect_gateway():
+    def connect_gateway(*, sessions_only=False):
         connects.append('after shutdown')
         raise ConnectionRefusedError
 

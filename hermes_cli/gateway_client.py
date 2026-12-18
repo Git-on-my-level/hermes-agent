@@ -342,9 +342,10 @@ def outside_restart_wait():
 
 
 @asynccontextmanager
-async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_FRAME_BYTES):
+async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_FRAME_BYTES, sessions_only=False):
     """Attach to this home's owner. ``endpoint``: an already-discovered ready owner to dial as-is
     (maintenance that must never start a gateway); default ensures one, starting it if needed.
+    ``sessions_only``: skip messaging platforms and cron on local startup. Existing owners are unchanged.
     ``subject``: mint the ticket for this principal (the caller's authenticated dashboard user)
     rather than the socket identity; only a peer the owner already trusts may name one.
     ``max_size``: the largest frame accepted; a ``session.resume`` answer carries the whole history.
@@ -374,7 +375,9 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_F
         home = gateway_profile_home(get_hermes_home())
         # A client's own start: the daemon it may launch ends itself once idle (no client, adapter,
         # cron/kanban work or admission), and the next client starts a fresh one.
-        result = refused or await asyncio.to_thread(ensure_gateway_runtime, home, idle_exit=True)
+        result = refused or await asyncio.to_thread(
+            ensure_gateway_runtime, home, idle_exit=True, sessions_only=sessions_only,
+        )
         if not attachable(result) or (_REFUSE_RESTART_WAIT.get() and result.state != "ready"):
             detail = getattr(result, "detail", None)
             if result.reason_code == "runtime_exited" and detail:

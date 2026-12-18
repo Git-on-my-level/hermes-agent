@@ -41,7 +41,7 @@ def _connector(monkeypatch, *servers):
     order = iter(servers)
 
     @asynccontextmanager
-    async def connect_gateway():
+    async def connect_gateway(*, sessions_only=False):
         async with connect(f"ws://127.0.0.1:{next(order).sockets[0].getsockname()[1]}") as ws:
             async with GatewayClient(ws) as client:
                 yield client

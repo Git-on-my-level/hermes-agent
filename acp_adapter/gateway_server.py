@@ -166,7 +166,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                 # connection instead of the stale error forever.
                 await self._teardown()
             if self._gateway is None:
-                connection = connect_gateway()
+                connection = connect_gateway(sessions_only=True)
                 gateway = await connection.__aenter__()
                 try:
                     descriptor = await gateway.rpc("runtime.describe")
