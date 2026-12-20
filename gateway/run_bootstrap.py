@@ -172,14 +172,30 @@ async def _start_gateway_replace_existing_instance(existing_pid: int, replace: b
     return True
 
 
-def _start_gateway_configure_logging(verbosity: Optional[int]) -> None:
+def _sessions_startup_progress(sessions_only: bool) -> None:
+    # Only completed bootstrap steps count. Neither a busy worker nor a status heartbeat
+    # may keep a stalled main thread alive in the waiting client's eyes.
+    if sessions_only:
+        from gateway.status import publish_runtime_status
+        from gateway.run import _best_effort
+        _best_effort(lambda: publish_runtime_status(startup_progress_at=time.monotonic()),
+                     "Could not publish sessions-only startup progress: %s")
+
+
+def _start_gateway_configure_logging(verbosity: Optional[int], *, sessions_only: bool) -> None:
     """Sync bundled skills, set up file logging + startup security audit, and the -v/-q stderr handler."""
     from gateway.run import (_best_effort, _gateway_stderr_formatter, _hermes_home, logging)
     def _sync_skills() -> None:
         from tools.skills_sync import sync_skills
         sync_skills(quiet=True)
 
-    _best_effort(_sync_skills)
+    if sessions_only:
+        # Hashing and copying the bundle into a fresh home can outlast the entire
+        # attach budget on contended storage. Keep the launch profile's context.
+        from agent.memory_provider import spawn_context_thread
+        spawn_context_thread(_best_effort, args=(_sync_skills,), name="bundled-skills-sync").start()
+    else:
+        _best_effort(_sync_skills)
 
     # Centralized logging (agent.log INFO+, errors.log WARNING+, gateway.log gateway-only); idempotent.
     from hermes_logging import setup_logging, _safe_stderr
@@ -1005,7 +1021,9 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
     runner = None
     _planned_stop_watcher_stop = None
     try:
-        _start_gateway_configure_logging(verbosity)
+        _sessions_startup_progress(sessions_only)
+        _start_gateway_configure_logging(verbosity, sessions_only=sessions_only)
+        _sessions_startup_progress(sessions_only)
 
         # A platform plugin owed to the credentials this profile has installs beside the start, never
         # long ahead of it: one landing within the head start is in the runner's config; a slower one
@@ -1018,12 +1036,15 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
         from gateway.run_runtime import initialize_gateway_runtime, pin_launch_store, unpin_launch_store
         _launch_store_pin = await asyncio.to_thread(pin_launch_store)
         try:
+            _sessions_startup_progress(sessions_only)
             runner = GatewayRunner(resolved_config)
         finally:
             unpin_launch_store(_launch_store_pin)
         from gateway.run_sessions_only import apply_sessions_only
         apply_sessions_only(runner, sessions_only)
+        _sessions_startup_progress(sessions_only)
         await initialize_gateway_runtime(runner)
+        _sessions_startup_progress(sessions_only)
         # Multiplex: swap the launch-home file handlers for per-profile routers so each profile's records
         # land in its own logs/. Must run after the runner resolved (possibly None) config and setup_logging.
         # See #82936.
@@ -1075,12 +1096,14 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
         _control_server = await _start_gateway_start_control_socket(runner)
         if _control_server is None:
             raise RuntimeError("gateway session bootstrap control listener unavailable")
+        _sessions_startup_progress(sessions_only)
         # Now the attach channel answers: republish the host record with the settled served set.
         _refresh_host_gateway_record(runner)
         _log_standalone_profiles_at_boot(runner)
         from gateway.run_api import await_session_socket_preload
         _early_verdict, ws_preload, _unclean_exit = await _start_gateway_listener_and_runner(
             runner, _signal_initiated_shutdown, idle_exit=idle_exit)
+        _sessions_startup_progress(sessions_only)
         start_recovered_platforms(runner, _plugin_recovery)
         if _early_verdict is not None:
             await await_session_socket_preload(ws_preload)  # never left unawaited on the way out

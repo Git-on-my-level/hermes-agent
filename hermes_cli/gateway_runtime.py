@@ -481,8 +481,8 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
     """Ensure once; pending remains pending at deadline.
 
     ``timeout`` None: :data:`DEFAULT_ENSURE_TIMEOUT`, extended while the pending start's owner keeps
-    burning CPU (a starved host), never past ``gateway_runtime_progress.MAX_ADAPTIVE_TIMEOUT``. An
-    explicit ``timeout`` is a hard deadline (``hermes_cli.gateway_runtime_progress``).
+    progressing (bootstrap milestones for a sessions-only child, CPU otherwise), never past
+    ``gateway_runtime_progress.MAX_ADAPTIVE_TIMEOUT``. An explicit ``timeout`` is a hard deadline.
 
     Never installs anything. The one owner it replaces is a gateway an older Hermes left running on
     this install's own home (``incompatible``/``runtime_protocol``, the upgrade case): it is stopped
@@ -511,7 +511,7 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
 
     from hermes_cli.gateway_launchd_runtime import GatewayJob
     from hermes_cli.gateway_runtime_progress import StartRunway
-    runway = StartRunway(timeout, DEFAULT_ENSURE_TIMEOUT)
+    runway = StartRunway(timeout, DEFAULT_ENSURE_TIMEOUT, sessions_only=sessions_only and idle_exit)
     deadline = runway.deadline
     home = _overlay_owner_home(Path(_canonical_home(profile_home)))
     requested = False

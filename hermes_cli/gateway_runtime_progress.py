@@ -1,5 +1,7 @@
-"""Adaptive startup deadline for ``ensure_gateway_runtime``: a cold start that keeps burning CPU is
-slow, not hung.
+"""Adaptive startup deadline for ``ensure_gateway_runtime``.
+
+For a sessions-only child only a fresh startup milestone from the live owner buys time.
+For other starts we use CPU progress as follows.
 
 On a CPU-starved host (a cgroup quota, a loaded CI runner) a cold boot's few seconds of CPU can take
 minutes of wall time, and a fixed deadline turns every such start into ``starting: deadline``. A
@@ -60,16 +62,36 @@ class StartRunway:
     """The ensure loop's deadline: ``timeout`` (hard), or the default base deadline that
     :meth:`extend` pushes forward while the start's owner keeps progressing."""
 
-    def __init__(self, timeout: float | None, default: float):
+    def __init__(self, timeout: float | None, default: float, *, sessions_only: bool = False):
         self._adaptive = timeout is None
         timeout = default if timeout is None else timeout
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be finite and positive")
         now = time.monotonic()
+        self._sessions_only = sessions_only
+        self._started = now
         self.deadline = now + timeout
         self._cap = now + max(timeout, MAX_ADAPTIVE_TIMEOUT)
         self._window: tuple[int, float, float] | None = None  # (owner pid, when, cpu) at window start
         self._sampled = 0.0
+
+    def _extend_sessions_start(self, homes, child, now: float) -> float:
+        from gateway.status import get_running_pid, read_runtime_status
+
+        # A backup can hold the lock, and the status snapshot survives process exits.
+        # Require a live gateway at this home and a milestone from this launch.
+        pid = getattr(child, "pid", None)
+        if pid is None or child.poll() is not None:
+            return self.deadline
+        for home in homes:
+            if get_running_pid(Path(home) / "gateway.pid", cleanup_stale=False) != pid:
+                continue
+            record = read_runtime_status(Path(home) / "gateway_state.json") or {}
+            at = record.get("startup_progress_at")
+            if record.get("pid") == pid and isinstance(at, (int, float)) and self._started <= at <= now:
+                # Anchor to the actual step, never to when a poll first noticed it.
+                self.deadline = min(self._cap, max(self.deadline, at + _LEAD_S))
+        return self.deadline
 
     def extend(self, homes, child) -> float:
         """The deadline after one pending iteration; never earlier than before, never past the cap.
@@ -81,6 +103,8 @@ class StartRunway:
         if not self._adaptive or (not homes and child is None) or throttled:
             return self.deadline
         self._sampled = now
+        if self._sessions_only and child is not None:
+            return self._extend_sessions_start(homes, child, now)
         pid = _starting_owner_pid(homes, child)
         cpu = _cpu_seconds(pid) if pid is not None else None
         if pid is None or cpu is None or self._window is None or self._window[0] != pid:

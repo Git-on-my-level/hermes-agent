@@ -917,8 +917,9 @@ class TestUpdateBackupRecovery:
         # And no backup directory may linger.
         assert not (skills_dir / "old-skill.bak").exists()
 
-    def test_orphaned_backup_is_recovered_not_treated_as_deleted(self, tmp_path):
-        """Crash between move and copytree must not lose the skill.
+    @pytest.mark.parametrize("legacy", [True, False])
+    def test_orphaned_backup_is_recovered_not_treated_as_deleted(self, tmp_path, legacy):
+        """Crash between moving the old copy and publishing the new one must not lose the skill.
 
         After such a crash, dest is gone and the user's only copy sits in
         ``old-skill.bak``. The sync loop's "in manifest but not on disk"
@@ -928,7 +929,10 @@ class TestUpdateBackupRecovery:
         bundled, skills_dir, manifest_file = self._setup(tmp_path)
         dest = self._seed_synced_copy(skills_dir, manifest_file)
         # Simulate the crash: dest was moved aside, new copy never arrived.
-        shutil.move(str(dest), str(skills_dir / "old-skill.bak"))
+        from agent.skill_utils import DIST_SWAP_DIR
+        parent = skills_dir if legacy else skills_dir / DIST_SWAP_DIR
+        parent.mkdir(exist_ok=True)
+        dest.rename(parent / "old-skill.bak")
 
         with self._patches(bundled, skills_dir, manifest_file):
             result = sync_skills(quiet=True)
@@ -1035,3 +1039,51 @@ class TestCallTimeDirResolution:
                 ss._rmtree_writable(foreign)
         finally:
             reset_hermes_home_override(token)
+
+
+@pytest.mark.parametrize("updating", [False, True])
+def test_seeding_publishes_instructions_and_support_files_together(tmp_path, monkeypatch, updating):
+    from agent.skill_utils import TIER_LOCAL, iter_skill_index_files
+    from tools.skills_tool import locate_skill
+
+    bundled = tmp_path / "bundle"
+    src = bundled / "category" / "demo"
+    live = tmp_path / "home" / "skills"
+    dest = live / "category" / "demo"
+    monkeypatch.setenv("HERMES_HOME", str(live.parent))
+    monkeypatch.setattr("tools.skills_sync._get_bundled_dir", lambda: bundled)
+    monkeypatch.setattr("tools.skills_sync._get_optional_dir", lambda: tmp_path / "optional")
+    (src / "scripts").mkdir(parents=True)
+    md = src / "SKILL.md"
+    script = src / "scripts" / "run.py"
+    if updating:
+        md.write_text("---\nname: demo\n---\nOld scripts/run.py")
+        script.write_text("print('old')")
+        assert sync_skills(quiet=True)["copied"] == ["demo"]
+
+    md.write_text("---\nname: demo\n---\nNew scripts/run.py")
+    script.write_text("print('new')")
+
+    def read_skill():
+        _, directory, instructions = locate_skill("demo", None, [(TIER_LOCAL, live)])
+        if instructions is None:
+            return None
+        return instructions.read_text(), (directory / "scripts/run.py").read_text()
+
+    def copy_in_order(source, target, **kwargs):
+        # Observe the actual discovery path after copying the instructions but before the script.
+        target = Path(target)
+        target.mkdir()
+        shutil.copy2(md, target / "SKILL.md")
+        assert list(iter_skill_index_files(live, "SKILL.md")) == ([dest / "SKILL.md"] if updating else [])
+        if updating:
+            assert read_skill() == ("---\nname: demo\n---\nOld scripts/run.py", "print('old')")
+        else:
+            assert read_skill() is None
+        (target / "scripts").mkdir()
+        shutil.copy2(script, target / "scripts/run.py")
+
+    with patch("shutil.copytree", side_effect=copy_in_order):
+        result = sync_skills(quiet=True)
+    assert result["updated" if updating else "copied"] == ["demo"]
+    assert read_skill() == (md.read_text(), script.read_text())

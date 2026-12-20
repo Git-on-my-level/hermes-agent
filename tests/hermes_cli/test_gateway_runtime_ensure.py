@@ -756,3 +756,57 @@ def test_a_root_that_refuses_after_the_profile_joined_it_parks_the_profile(fast_
     monkeypatch.setattr(progress, "_cpu_seconds", lambda pid: time.monotonic())  # the root keeps burning CPU
     result = runtime.ensure_gateway_runtime(tmp_path / "profile")
     assert (result.state, result.reason_code, result.detail) == ("inaccessible", "profile_parked", "standalone")
+
+
+@pytest.mark.parametrize("case, verdict, elapsed", [
+    ("healthy", "ready", 2),
+    ("slow", "ready", 73),
+    ("spin", "deadline", 60),
+    ("lock", "deadline", 60),
+    ("exited", "runtime_exited", 3),
+    ("stalled", "deadline", 75),
+    ("explicit", "deadline", 60),
+    ("cap", "deadline", 300),
+])
+def test_sessions_only_waits_for_live_startup_progress(tmp_path, monkeypatch, case, verdict, elapsed):
+    from types import SimpleNamespace
+    from gateway import status
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_progress as progress
+    from hermes_cli import gateway_runtime_service as service, gateway_runtime_start as start
+
+    now = 1000.0
+
+    def advance(delay):
+        nonlocal now
+        now += 1
+
+    def observe(home, deadline, replaced):
+        remaining(deadline)
+        if now == 1000 or case == "exited":
+            return runtime.GatewayDiscovery("absent")
+        ready = {"healthy": 2, "slow": 73}.get(case, 400)
+        return runtime.GatewayDiscovery("ready" if now >= 1000 + ready else "starting")
+
+    def snapshot(path):
+        # An early milestone stays in the snapshot while unrelated threads burn CPU.
+        at = now - (now - 1000) % 15
+        if case == "spin":
+            at = 1001
+        elif case == "stalled":
+            at = min(now, 1055)
+        return {"pid": 42, "startup_progress_at": at}
+
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    monkeypatch.setattr(time, "sleep", advance)
+    monkeypatch.setattr(runtime, "_update_fenced", lambda homes: False)
+    monkeypatch.setattr(runtime, "_observe_replacing_stale", observe)
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda *a, **k: runtime.GatewayDiscovery("absent"))
+    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
+    child = SimpleNamespace(pid=42, poll=lambda: 1 if case == "exited" and now >= 1003 else None)
+    monkeypatch.setattr(start, "spawn_unmanaged_gateway", lambda *a, **k: child)
+    monkeypatch.setattr(status, "get_running_pid", lambda *a, **k: None if case == "lock" else 42)
+    monkeypatch.setattr(status, "read_runtime_status", snapshot)
+    monkeypatch.setattr(progress, "_cpu_seconds", lambda pid: now if case in {"spin", "lock"} else 0)
+    result = runtime.ensure_gateway_runtime(tmp_path, idle_exit=True, sessions_only=True,
+                                            timeout=60 if case == "explicit" else None)
+    assert (result.reason_code or result.state, now - 1000) == (verdict, elapsed)
