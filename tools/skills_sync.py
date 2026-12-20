@@ -12,6 +12,7 @@ import os
 import shutil
 import stat
 import sys
+import tempfile
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,7 +26,7 @@ for _stream in (sys.stdout, sys.stderr):
         with suppress(ValueError, TypeError):
             _reconfigure(encoding="utf-8", errors="replace")
 from hermes_constants import get_bundled_skills_dir, get_hermes_home, get_optional_skills_dir
-from agent.skill_utils import ESSENTIAL_SKILLS, is_excluded_skill_path
+from agent.skill_utils import DIST_SWAP_DIR, ESSENTIAL_SKILLS, is_excluded_skill_path
 from tools.skill_usage import read_skill_name
 from tools.skills_sync_optional import (
     _backfill_optional_provenance, _ignore_runtime_cache, _is_runtime_cache, _read_hub_install_paths,
@@ -220,9 +221,26 @@ def _move_dir(src: Path, dest: Path) -> None:
     shutil.move(str(src), str(dest))
 
 
-def _copy_dir(src: Path, dest: Path) -> None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(src, dest, ignore=_ignore_runtime_cache)
+def _copy_dir(src: Path, dest: Path, *, replacing_hash: Optional[str] = None) -> None:
+    """Publish a complete skill in one rename, even when clients are already reading skills."""
+    # Skill scanners explicitly prune DIST_SWAP_DIR. A random dot-directory alone
+    # would still expose SKILL.md while copytree is populating the support files.
+    holder = dest.parent / DIST_SWAP_DIR
+    holder.mkdir(parents=True, exist_ok=True)
+    try:
+        with tempfile.TemporaryDirectory(dir=holder) as tmp:
+            staged = Path(tmp) / "skill"
+            shutil.copytree(src, staged, ignore=_ignore_runtime_cache)
+            if replacing_hash is None:
+                staged.rename(dest)
+            else:
+                # A session may have edited the old copy during the slow copytree.
+                if dir_hash(dest) != replacing_hash:
+                    raise OSError(f"Skill changed during update: {dest}")
+                _replace_skill_dir(staged, dest)
+    finally:
+        with suppress(OSError):
+            holder.rmdir()
 
 
 def _recover_renamed_skill(st: "_SyncState", skill_name: str, dest: Path) -> Optional[str]:
@@ -283,13 +301,19 @@ class _SyncState:
             print(msg)
 
 
+def _backup_path(dest: Path) -> Path:
+    return dest.parent / DIST_SWAP_DIR / f"{dest.name}.bak"
+
+
 def _recover_orphan_backup(dest: Path) -> None:
     """If an interrupted update left the user's only copy in ``dest.bak`` with dest gone, move it
     back so the skill isn't misread as user-deleted."""
-    orphan = dest.with_suffix(".bak")
+    orphan = _backup_path(dest)
+    if not orphan.exists():
+        orphan = dest.with_suffix(".bak")  # interrupted update from an older client
     if orphan.exists() and not dest.exists():
         try:
-            _move_dir(orphan, dest)
+            orphan.rename(dest)
             logger.info("Recovered orphaned skill backup: %s", orphan)
         except OSError:
             logger.warning("Could not recover orphaned skill backup %s", orphan, exc_info=True)
@@ -331,24 +355,14 @@ def _install_new_skill(st: _SyncState, skill_name: str, skill_src: Path, dest: P
         st.say(f"  ! Failed to copy {skill_name}: {e}")  # not in manifest — next sync retries
 
 
-def _replace_skill_dir(skill_src: Path, dest: Path) -> None:
-    """Replace ``dest`` with a fresh copy of ``skill_src`` via a .bak sibling; restore on failure."""
-    backup = dest.with_suffix(".bak")
-    if backup.exists():  # a stale .bak would make shutil.move() nest dest INSIDE it
-        _rmtree_writable(backup)
-    shutil.move(str(dest), str(backup))
+def _replace_skill_dir(staged: Path, dest: Path) -> None:
+    """Keep the old tree recoverable but outside discovery until publication succeeds."""
+    backup = _backup_path(dest)
+    dest.rename(backup)
     try:
-        shutil.copytree(skill_src, dest, ignore=_ignore_runtime_cache)
+        staged.rename(dest)
     except OSError:
-        if backup.exists():  # clear a partially-written dest so it can't shadow/block the restore
-            if dest.exists():
-                try:
-                    _rmtree_writable(dest)
-                except OSError:
-                    logger.warning("Could not clear partial copy %s during restore", dest,
-                                   exc_info=True)
-            if not dest.exists():
-                shutil.move(str(backup), str(dest))
+        backup.rename(dest)
         raise
     try:
         _rmtree_writable(backup)
@@ -373,7 +387,10 @@ def _update_existing_skill(st: _SyncState, skill_name: str, skill_src: Path, des
         return
     # bundled changed and the user copy is pristine -> update
     try:
-        _replace_skill_dir(skill_src, dest)
+        for backup in (dest.with_suffix(".bak"), _backup_path(dest)):
+            if backup.exists():
+                _rmtree_writable(backup)
+        _copy_dir(skill_src, dest, replacing_hash=user_hash)
     except OSError as e:
         st.say(f"  ! Failed to update {skill_name}: {e}")
         return
