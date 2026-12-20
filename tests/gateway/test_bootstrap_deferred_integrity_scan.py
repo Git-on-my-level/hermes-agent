@@ -127,3 +127,46 @@ async def test_clean_previous_exit_launches_no_scan(_startup):
 
     assert events == ["runner_started", "ready", ("runtime_waited", False)]
     assert not scan_entered.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sessions_only", [True, False])
+async def test_skill_sync_does_not_gate_sessions_only_readiness(_startup, monkeypatch, sessions_only):
+    from gateway import run_sessions_only, status
+    from gateway.config import GatewayConfig
+
+    events, _, _ = _startup
+    entered, release, done = threading.Event(), threading.Event(), threading.Event()
+    startup_thread = threading.current_thread()
+    milestones = []
+    publish = status.publish_runtime_status
+
+    def capture(**fields):
+        if "startup_progress_at" in fields:
+            milestones.append(fields["startup_progress_at"])
+        return publish(**fields)
+
+    monkeypatch.setattr(status, "publish_runtime_status", capture)
+
+    def sync(quiet):
+        entered.set()
+        if threading.current_thread() is not startup_thread:
+            release.wait(10)
+        events.append("skills_synced")
+        done.set()
+
+    monkeypatch.setattr("tools.skills_sync.sync_skills", sync)
+    try:
+        assert await run_bootstrap.start_gateway(config=GatewayConfig(), sessions_only=sessions_only)
+        assert entered.wait(5)
+        assert "ready" in events
+        if sessions_only:
+            assert not done.is_set()
+            assert milestones[0] < milestones[-1]
+        else:
+            assert not milestones
+            assert events.index("skills_synced") < events.index("runner_started")
+    finally:
+        release.set()
+        run_sessions_only.reset_sessions_only()
+    assert done.wait(5)
